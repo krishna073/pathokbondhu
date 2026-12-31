@@ -50,7 +50,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * পাঠকবন্ধু / PathokBondhu v1.11 — নাইট মোড / Night Mode (light warm
+ * পাঠকবন্ধু / PathokBondhu v1.12 — PDF/CBZ অটো পাতা বদল / auto
+ * page-turn (timed, touch stops), নাইট মোড / Night Mode (light warm
  * cream page, dark text, moon button + warmth slider), greeting says the
  * reader's own name (asked once on fresh install, never on upgrade),
  * popular online shelf, real covers, black-gold logo, auto-scan,
@@ -126,6 +127,10 @@ public class MainActivity extends Activity {
     boolean autoScrolling = false;
     private double autoRemainder = 0;
     private long autoLastTickMs = 0;
+    // v1.12 PDF/CBZ auto page-turn state
+    TextView autoPageBtn;
+    TextView autoPageIntervalLabel;
+    boolean autoPageTurning = false;
     private boolean foreground = false;
     private long lastActivityMs = 0;
     private int statsMaxCountedY = 0;
@@ -224,11 +229,13 @@ public class MainActivity extends Activity {
         foreground = false;
         ui.removeCallbacks(statsTick);
         stopAutoScroll();
+        stopAutoPageTurn();
         saveReaderProgress();
     }
 
     @Override protected void onDestroy() {
         stopAutoScroll();
+        stopAutoPageTurn();
         closePdf();
         if (onlineCall != null) onlineCall.cancel();
         super.onDestroy();
@@ -379,7 +386,7 @@ public class MainActivity extends Activity {
 
     // ---------- chrome ----------
     void show(int which) {
-        if (which != SCREEN_READER) stopAutoScroll();
+        if (which != SCREEN_READER) { stopAutoScroll(); stopAutoPageTurn(); }
         screen = which;
         Pal p = which == SCREEN_READER ? readerPal() : pal();
         getWindow().setStatusBarColor(p.bg);
@@ -2167,6 +2174,7 @@ public class MainActivity extends Activity {
             return;
         }
         stopAutoScroll();
+        stopAutoPageTurn();
         prevScreen = screen == SCREEN_READER ? prevScreen : screen;
         readerBook = b;
         markActivity();
@@ -2230,14 +2238,14 @@ public class MainActivity extends Activity {
         moon.setMinHeight(dp(48));
         moon.setGravity(Gravity.CENTER);
         moon.setContentDescription(t("নাইট মোড", "Night Mode"));
-        moon.setOnClickListener(v -> toggleNightMode());
+        moon.setOnClickListener(v -> { stopAutoPageTurn(); toggleNightMode(); });
         r.addView(moon);
         TextView bm = tv("⚑", 22, p.acc, false);
         bm.setMinWidth(dp(48));
         bm.setMinHeight(dp(48));
         bm.setGravity(Gravity.CENTER);
         bm.setContentDescription(t("বুকমার্ক", "Bookmark"));
-        bm.setOnClickListener(v -> addBookmark());
+        bm.setOnClickListener(v -> { stopAutoPageTurn(); addBookmark(); });
         r.addView(bm);
         return r;
     }
@@ -2420,9 +2428,11 @@ public class MainActivity extends Activity {
         });
         panel.addView(reset);
 
-        // auto-scroll row (text books only; plain note for PDF/CBZ)
+        // auto row: text books auto-scroll; PDF/CBZ auto page-turn (v1.12)
         panel.addView(spacer(8));
         if (readerBook != null && isTextType(readerBook.type)) {
+            autoPageBtn = null;
+            autoPageIntervalLabel = null;
             LinearLayout arow = row();
             autoScrollBtn = pillButton(autoScrolling
                     ? t("অটো-স্ক্রল বন্ধ", "Stop auto-scroll")
@@ -2448,10 +2458,41 @@ public class MainActivity extends Activity {
         } else {
             autoScrollBtn = null;
             autoSpeedLabel = null;
-            panel.addView(tv(t("অটো-স্ক্রল শুধু লেখার বইয়ে (EPUB/TXT) চলবে; "
-                            + "PDF-তে সোয়াইপ বা দুই পাশে টাচে পাতা বদলাও।",
-                    "Auto-scroll works in text books (EPUB/TXT); "
-                            + "swipe or tap the sides to turn PDF pages."), 13, p.mut, false));
+            // অটো পাতা বদল: timed page turn, touch stops (v1.12)
+            LinearLayout prow = row();
+            prow.addView(tv("⏱ " + t("অটো পাতা বদল", "Auto page turn"),
+                    15, p.ink, true));
+            View pspacer = new View(this);
+            prow.addView(pspacer, lp(0, 1));
+            ((LinearLayout.LayoutParams) pspacer.getLayoutParams()).weight = 1;
+            autoPageBtn = pillButton(autoPageTurning
+                    ? t("বন্ধ", "Off") : t("চালু", "On"), autoPageTurning,
+                    v -> { if (autoPageTurning) stopAutoPageTurn();
+                           else startAutoPageTurn(); });
+            prow.addView(autoPageBtn);
+            panel.addView(prow);
+            LinearLayout irow = row();
+            irow.setGravity(Gravity.CENTER);
+            TextView slower = tv("−", 24, p.ink, true);
+            slower.setMinWidth(dp(48));
+            slower.setMinHeight(dp(48));
+            slower.setGravity(Gravity.CENTER);
+            slower.setContentDescription(t("সময় কমাও", "Shorter interval"));
+            slower.setOnClickListener(v -> changeAutoPageInterval(-1));
+            irow.addView(slower);
+            autoPageIntervalLabel = tv(autoPageIntervalText(), 15, p.ink, true);
+            irow.addView(autoPageIntervalLabel);
+            TextView faster = tv("+", 24, p.ink, true);
+            faster.setMinWidth(dp(48));
+            faster.setMinHeight(dp(48));
+            faster.setGravity(Gravity.CENTER);
+            faster.setContentDescription(t("সময় বাড়াও", "Longer interval"));
+            faster.setOnClickListener(v -> changeAutoPageInterval(1));
+            irow.addView(faster);
+            panel.addView(irow);
+            panel.addView(tv(t("স্ক্রিনে ছুঁলেই থেমে যাবে। শেষ পাতায় নিজে বন্ধ হবে।",
+                    "Touching the screen stops it. It stops by itself "
+                            + "on the last page."), 13, p.mut, false));
         }
         return panel;
     }
@@ -2506,10 +2547,100 @@ public class MainActivity extends Activity {
         if (!autoScrolling) return;
         autoScrolling = false;
         ui.removeCallbacks(autoTick);
-        getWindow().clearFlags(
+        if (!autoPageTurning) getWindow().clearFlags(
                 android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (autoScrollBtn != null)
             autoScrollBtn.setText(t("অটো-স্ক্রল চালু", "Start auto-scroll"));
+        if (screen == SCREEN_READER) saveReaderProgress();
+    }
+
+    // ---- অটো পাতা বদল / auto page-turn (v1.12, PDF/CBZ) ----
+    private boolean isPagedType(String type) {
+        return "pdf".equals(type) || "cbz".equals(type);
+    }
+
+    int autoPageIntervalSec() {
+        return ReaderTools.clampPageInterval(prefs.getInt(
+                "autopage_interval_sec", ReaderTools.PAGE_INTERVAL_DEFAULT));
+    }
+
+    private String autoPageIntervalText() {
+        return t("প্রতি ", "Every ") + num(autoPageIntervalSec())
+                + t(" সেকেন্ডে", " sec");
+    }
+
+    private void refreshAutoPageBtn() {
+        if (autoPageBtn != null)
+            autoPageBtn.setText(autoPageTurning
+                    ? t("বন্ধ", "Off") : t("চালু", "On"));
+    }
+
+    /** −/+ in the panel: remembered; while running the new interval
+     *  counts from now, so the change is predictable. */
+    void changeAutoPageInterval(int deltaSteps) {
+        int next = ReaderTools.stepPageInterval(
+                autoPageIntervalSec(), deltaSteps);
+        prefs.edit().putInt("autopage_interval_sec", next).apply();
+        if (autoPageIntervalLabel != null)
+            autoPageIntervalLabel.setText(autoPageIntervalText());
+        markActivity();
+        if (autoPageTurning) {
+            ui.removeCallbacks(autoPageTick);
+            ui.postDelayed(autoPageTick, next * 1000L);
+        }
+    }
+
+    private final Runnable autoPageTick = new Runnable() {
+        @Override public void run() {
+            if (!autoPageTurning) return;
+            if (screen != SCREEN_READER || readerBook == null
+                    || !isPagedType(readerBook.type)) {
+                stopAutoPageTurn();
+                return;
+            }
+            if (!ReaderTools.hasNextPage(readerBook.page,
+                    readerBook.pageCount)) {
+                stopAutoPageTurn();
+                return;
+            }
+            pendingPageAnimDir = 1; // same slide-in as swipe/tap
+            turnPage(1); // saves position, counts stats page
+            if (!ReaderTools.hasNextPage(readerBook.page,
+                    readerBook.pageCount)) {
+                stopAutoPageTurn();
+                toast(t("শেষ পাতা — অটো পাতা বদল বন্ধ হলো।",
+                        "Last page — auto page turn stopped."));
+                return;
+            }
+            ui.postDelayed(this, autoPageIntervalSec() * 1000L);
+        }
+    };
+
+    void startAutoPageTurn() {
+        if (readerBook == null || !isPagedType(readerBook.type)) return;
+        if (readerBook.pageCount > 0 && !ReaderTools.hasNextPage(
+                readerBook.page, readerBook.pageCount)) {
+            toast(t("শেষ পাতায় আছো — আর পাতা নেই।",
+                    "You are on the last page — no more pages."));
+            refreshAutoPageBtn();
+            return;
+        }
+        autoPageTurning = true;
+        getWindow().addFlags(
+                android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        refreshAutoPageBtn();
+        markActivity();
+        ui.removeCallbacks(autoPageTick);
+        ui.postDelayed(autoPageTick, autoPageIntervalSec() * 1000L);
+    }
+
+    void stopAutoPageTurn() {
+        if (!autoPageTurning) return;
+        autoPageTurning = false;
+        ui.removeCallbacks(autoPageTick);
+        if (!autoScrolling) getWindow().clearFlags(
+                android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        refreshAutoPageBtn();
         if (screen == SCREEN_READER) saveReaderProgress();
     }
 
@@ -2530,7 +2661,8 @@ public class MainActivity extends Activity {
     private final Runnable statsTick = new Runnable() {
         @Override public void run() {
             if (screen == SCREEN_READER && Stats.tickCounts(foreground,
-                    System.currentTimeMillis() - lastActivityMs, autoScrolling)) {
+                    System.currentTimeMillis() - lastActivityMs,
+                    autoScrolling || autoPageTurning)) {
                 addStats(5, 0);
             }
             if (foreground) ui.postDelayed(this, 5000);
@@ -2609,7 +2741,12 @@ public class MainActivity extends Activity {
             // full 2-second hold (no more slight-press copy popup)
             frame.setTapListener(dir -> turnPageSwipe(dir));
             frame.setHoldListener(() -> longPressPage());
-            frame.setTouchDownListener(() -> markActivity());
+            frame.setTouchDownListener(() -> {
+                markActivity();
+                boolean wasAutoPageTurning = autoPageTurning;
+                stopAutoPageTurn(); // touching the screen stops it
+                return wasAutoPageTurning; // that touch turns no page
+            });
             readerFrame = frame;
             pdfImage = new ImageView(this);
             pdfImage.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -2650,13 +2787,15 @@ public class MainActivity extends Activity {
         LinearLayout r = row();
         r.setPadding(dp(16), dp(8), dp(16), dp(14));
         if (readerBook != null && ("pdf".equals(readerBook.type) || "cbz".equals(readerBook.type))) {
-            TextView prev = pillButton(t("‹ আগের পাতা", "‹ Prev"), false, v -> turnPage(-1));
+            TextView prev = pillButton(t("‹ আগের পাতা", "‹ Prev"), false,
+                    v -> manualTurnPage(-1));
             r.addView(prev);
             pdfPageLabel = tv("", 15, p.mut, true);
             pdfPageLabel.setGravity(Gravity.CENTER);
             r.addView(pdfPageLabel, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT));
             ((LinearLayout.LayoutParams) pdfPageLabel.getLayoutParams()).weight = 1;
-            r.addView(pillButton(t("পরের পাতা ›", "Next ›"), false, v -> turnPage(1)));
+            r.addView(pillButton(t("পরের পাতা ›", "Next ›"), false,
+                    v -> manualTurnPage(1)));
         } else {
             readerProgressView = tv("", 14, p.mut, false);
             r.addView(readerProgressView, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -2888,6 +3027,17 @@ public class MainActivity extends Activity {
         markActivity();
         if (delta > 0) addStats(0, 1); // pages read: forward turns only
         renderPage();
+    }
+
+    /** Prev/Next button: while auto page-turn runs, the first tap
+     *  only stops it (no page turn from that same touch). */
+    private void manualTurnPage(int delta) {
+        if (autoPageTurning) {
+            stopAutoPageTurn();
+            toast(t("অটো পাতা বদল বন্ধ হলো।", "Auto page turn stopped."));
+            return;
+        }
+        turnPage(delta);
     }
 
     /** Swipe left (+1) = next page, swipe right (-1) = previous page. */

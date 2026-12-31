@@ -24,7 +24,7 @@ import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34, qualifiers = "w412dp-h915dp-xxhdpi",
-        manifest = "/home/hatch/workspace/book-app/.build/build11/AndroidManifest.xml",
+        manifest = "/home/hatch/workspace/book-app/.build/build13/AndroidManifest.xml",
         resourceDir = "/home/hatch/workspace/book-app/app/src/main/res")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class RenderTest {
@@ -797,6 +797,134 @@ public class RenderTest {
                 a.getWindow().getDecorView(), android.widget.ImageView.class);
         assertNull("cbz filter off", pageOff.getColorFilter());
         System.out.println("NIGHT MODE OK");
+    }
+
+    @Test public void autoPageTurnPanelTimerTouchAndLastPage() throws Exception {
+        Context ctx = RuntimeEnvironment.getApplication();
+        android.content.SharedPreferences prefs = ctx.getSharedPreferences(
+                "pathokbondhu", Context.MODE_PRIVATE);
+        prefs.edit().putBoolean("lang_en", false).putInt("theme", 0)
+                .putBoolean("night_mode", false)
+                .remove("autopage_interval_sec")
+                .remove("reading_stats").commit();
+        List<Books.Book> seeded = seed(ctx);
+        MainActivity a = Robolectric.buildActivity(MainActivity.class)
+                .create().start().resume().visible().get();
+        ShadowLooper.idleMainLooper();
+        a.openBook(seeded.get(2)); // CBZ, 3 pages (PDF shares this reader)
+        for (int i = 0; i < 50; i++) {
+            Thread.sleep(100); ShadowLooper.idleMainLooper();
+            if (findText(a.getWindow().getDecorView(), "1 / 3") != null) break;
+        }
+        assertNotNull("cbz page 1", findText(a.getWindow().getDecorView(), "1 / 3"));
+        View pageArea = findByClass(a.getWindow().getDecorView(),
+                SwipeFrameLayout.class);
+        assertNotNull(pageArea);
+        float w = pageArea.getWidth();
+        assertTrue("page area laid out", w > 300);
+
+        // ☀ panel: অটো পাতা বদল toggle + interval, no old text-only note
+        TextView sun = findText(a.getWindow().getDecorView(), "☀");
+        assertNotNull("tools button missing", sun);
+        sun.performClick();
+        ShadowLooper.idleMainLooper();
+        assertNotNull("auto page label", findText(
+                a.getWindow().getDecorView(), "অটো পাতা বদল"));
+        assertNotNull("default interval 30s bn", findText(
+                a.getWindow().getDecorView(), "প্রতি ৩০ সেকেন্ডে"));
+        assertNull("old text-only note gone", findText(
+                a.getWindow().getDecorView(), "অটো-স্ক্রল শুধু"));
+        assertNotNull("auto page button", a.autoPageBtn);
+        assertEquals("চালু", a.autoPageBtn.getText().toString());
+        render(a, "/home/hatch/workspace/book-app/test-render-autopage-panel-bn.png");
+
+        // start: advances only after the interval
+        a.autoPageBtn.performClick();
+        ShadowLooper.idleMainLooper();
+        assertTrue("auto page running", a.autoPageTurning);
+        assertEquals("বন্ধ", a.autoPageBtn.getText().toString());
+        assertTrue("screen kept awake", (a.getWindow().getAttributes().flags
+                & android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0);
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(
+                java.time.Duration.ofSeconds(29));
+        ShadowLooper.idleMainLooper();
+        assertNotNull("no turn before interval",
+                findText(a.getWindow().getDecorView(), "1 / 3"));
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(
+                java.time.Duration.ofSeconds(2));
+        ShadowLooper.idleMainLooper();
+        assertNotNull("auto turn to page 2",
+                findText(a.getWindow().getDecorView(), "2 / 3"));
+        assertTrue("still running on page 2", a.autoPageTurning);
+
+        // interval change while running: new 40s counts from now
+        a.changeAutoPageInterval(1);
+        assertEquals(40, prefs.getInt("autopage_interval_sec", -1));
+        assertEquals("প্রতি ৪০ সেকেন্ডে",
+                a.autoPageIntervalLabel.getText().toString());
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(
+                java.time.Duration.ofSeconds(30));
+        ShadowLooper.idleMainLooper();
+        assertNotNull("old interval no longer applies",
+                findText(a.getWindow().getDecorView(), "2 / 3"));
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(
+                java.time.Duration.ofSeconds(11));
+        ShadowLooper.idleMainLooper();
+        assertNotNull("auto turn to last page",
+                findText(a.getWindow().getDecorView(), "3 / 3"));
+        assertFalse("stops by itself on last page", a.autoPageTurning);
+        assertEquals("চালু", a.autoPageBtn.getText().toString());
+        long pages = Stats.totalPages(
+                Stats.parse(prefs.getString("reading_stats", "")));
+        System.out.println("AUTOPAGE stats pages=" + pages);
+        assertEquals("stats counted auto turns", 2, pages);
+
+        // starting on the last page does not run
+        a.startAutoPageTurn();
+        assertFalse("no start on last page", a.autoPageTurning);
+
+        // touch stops it without turning from that same touch: tap, swipe, hold
+        tap(pageArea, w * 0.1f); // manual back to page 2
+        assertNotNull("back to page 2", findText(a.getWindow().getDecorView(), "2 / 3"));
+        a.startAutoPageTurn();
+        assertTrue(a.autoPageTurning);
+        tap(pageArea, w * 0.9f); // right tap would turn; here it only stops
+        assertFalse("tap stops auto page", a.autoPageTurning);
+        assertNotNull("stop tap does not turn",
+                findText(a.getWindow().getDecorView(), "2 / 3"));
+        a.startAutoPageTurn();
+        swipe(pageArea, 900f, 200f); // swipe left would turn; only stops
+        assertFalse("swipe stops auto page", a.autoPageTurning);
+        assertNotNull("stop swipe does not turn",
+                findText(a.getWindow().getDecorView(), "2 / 3"));
+        org.robolectric.shadows.ShadowToast.reset();
+        a.startAutoPageTurn();
+        hold(pageArea, w * 0.9f, 2100); // hold: stops, no copy, no turn
+        assertFalse("hold stops auto page", a.autoPageTurning);
+        assertNull("stop hold: no copy toast",
+                org.robolectric.shadows.ShadowToast.getTextOfLatestToast());
+        assertNotNull("stop hold does not turn",
+                findText(a.getWindow().getDecorView(), "2 / 3"));
+
+        // Prev/Next button while running: first tap only stops
+        a.startAutoPageTurn();
+        TextView next = findText(a.getWindow().getDecorView(), "পরের পাতা");
+        assertNotNull("next button", next);
+        next.performClick();
+        ShadowLooper.idleMainLooper();
+        assertFalse("next button stops auto page", a.autoPageTurning);
+        assertNotNull("stop button tap does not turn",
+                findText(a.getWindow().getDecorView(), "2 / 3"));
+
+        // leaving the reader stops the timer and releases keep-awake
+        a.startAutoPageTurn();
+        assertTrue(a.autoPageTurning);
+        a.show(MainActivity.SCREEN_HOME);
+        ShadowLooper.idleMainLooper();
+        assertFalse("leaving reader stops auto page", a.autoPageTurning);
+        assertTrue("keep-awake released", (a.getWindow().getAttributes().flags
+                & android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) == 0);
+        System.out.println("AUTO PAGE TURN OK");
     }
 
     @Test public void emptyLibraryRenders() throws Exception {

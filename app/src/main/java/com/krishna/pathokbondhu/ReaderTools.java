@@ -1,8 +1,9 @@
 package com.krishna.pathokbondhu;
 
 /**
- * Pure logic for v1.4 reader tools: brightness slider mapping and
- * auto-scroll speed. No Android imports, so the JVM harness can test it.
+ * Pure logic for reader tools: brightness slider mapping (v1.4),
+ * auto-scroll speed (v1.4) and PDF/CBZ auto page-turn interval
+ * (v1.12). No Android imports, so the JVM harness can test it.
  */
 public final class ReaderTools {
     private ReaderTools() {}
@@ -42,5 +43,32 @@ public final class ReaderTools {
         double px = dpPerSecond(speed) * density * (tickMs / 1000.0) + remainder;
         double whole = Math.floor(px);
         return new double[]{whole, px - whole};
+    }
+
+    // ---- auto page-turn (v1.12, PDF/CBZ) ----
+    public static final int PAGE_INTERVAL_MIN = 10;
+    public static final int PAGE_INTERVAL_MAX = 120;
+    public static final int PAGE_INTERVAL_STEP = 10;
+    public static final int PAGE_INTERVAL_DEFAULT = 30;
+
+    /** Clamp to 10..120s and snap to a whole 10s step. */
+    public static int clampPageInterval(int seconds) {
+        int s = Math.max(PAGE_INTERVAL_MIN,
+                Math.min(PAGE_INTERVAL_MAX, seconds));
+        int snapped = Math.round(s / (float) PAGE_INTERVAL_STEP)
+                * PAGE_INTERVAL_STEP;
+        return Math.max(PAGE_INTERVAL_MIN,
+                Math.min(PAGE_INTERVAL_MAX, snapped));
+    }
+
+    /** Interval after one −/+ tap (deltaSteps usually -1 or +1). */
+    public static int stepPageInterval(int seconds, int deltaSteps) {
+        return clampPageInterval(clampPageInterval(seconds)
+                + deltaSteps * PAGE_INTERVAL_STEP);
+    }
+
+    /** True while there is a next page to turn to (never wraps). */
+    public static boolean hasNextPage(int page, int pageCount) {
+        return pageCount > 1 && page >= 0 && page < pageCount - 1;
     }
 }

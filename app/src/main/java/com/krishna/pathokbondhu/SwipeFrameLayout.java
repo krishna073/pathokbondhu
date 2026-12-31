@@ -13,22 +13,27 @@ import android.widget.FrameLayout;
  * passes them on, so nothing else about the page view changes.
  * A hold shorter than Swipe.COPY_HOLD_MS does nothing at all;
  * moving the finger cancels the hold. A fired hold suppresses the
- * tap/swipe that the release would otherwise cause.
+ * tap/swipe that the release would otherwise cause. A touch that
+ * stops auto page-turn (v1.12) is likewise swallowed whole: no
+ * tap turn, no swipe turn, no copy hold from that same touch.
  */
 public class SwipeFrameLayout extends FrameLayout {
     public interface TapListener { void onTap(int direction); }
     public interface HoldListener { void onHold(); }
+    /** @return true if this touch stopped auto page-turn (swallow it). */
+    public interface TouchDownListener { boolean onTouchDown(); }
 
     private Swipe.Listener listener;
     private TapListener tapListener;
     private HoldListener holdListener;
-    private Runnable touchDownListener;
+    private TouchDownListener touchDownListener;
     private float thresholdPx = 120f;
     private final float slopPx;
     private float downX, downY;
     private long downTime;
     private boolean tracking;
     private boolean holdFired;
+    private boolean gestureSuppressed; // touch stopped auto page-turn
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable holdRunnable = () -> {
         if (!tracking) return;
@@ -50,16 +55,20 @@ public class SwipeFrameLayout extends FrameLayout {
 
     public void setTapListener(TapListener l) { this.tapListener = l; }
     public void setHoldListener(HoldListener l) { this.holdListener = l; }
-    public void setTouchDownListener(Runnable r) { this.touchDownListener = r; }
+    public void setTouchDownListener(TouchDownListener l) {
+        this.touchDownListener = l;
+    }
 
     @Override public boolean dispatchTouchEvent(MotionEvent ev) {
         switch (ev.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
-                if (touchDownListener != null) touchDownListener.run();
+                gestureSuppressed = touchDownListener != null
+                        && touchDownListener.onTouchDown();
                 downX = ev.getX(); downY = ev.getY();
                 downTime = ev.getEventTime(); tracking = true; holdFired = false;
                 handler.removeCallbacks(holdRunnable);
-                handler.postDelayed(holdRunnable, Swipe.COPY_HOLD_MS);
+                if (!gestureSuppressed)
+                    handler.postDelayed(holdRunnable, Swipe.COPY_HOLD_MS);
                 break;
             case MotionEvent.ACTION_MOVE:
                 if (tracking && (Math.abs(ev.getX() - downX) > slopPx
@@ -69,7 +78,7 @@ public class SwipeFrameLayout extends FrameLayout {
                 break;
             case MotionEvent.ACTION_UP:
                 handler.removeCallbacks(holdRunnable);
-                if (tracking && !holdFired) {
+                if (tracking && !holdFired && !gestureSuppressed) {
                     float dx = ev.getX() - downX, dy = ev.getY() - downY;
                     long dur = ev.getEventTime() - downTime;
                     int dir = Swipe.decide(dx, dy, dur, thresholdPx);

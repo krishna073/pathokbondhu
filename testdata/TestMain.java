@@ -258,6 +258,32 @@ public class TestMain {
         check("autoscroll slow keeps remainder", slow[0] == 1 && slow[1] > 0 && slow[1] < 1,
                 slow[0] + "," + slow[1]);
 
+        // v1.12 auto page-turn interval/timer logic
+        check("autopage interval default 30",
+                ReaderTools.PAGE_INTERVAL_DEFAULT == 30
+                        && ReaderTools.clampPageInterval(30) == 30, "");
+        check("autopage interval clamp 10..120",
+                ReaderTools.clampPageInterval(0) == 10
+                        && ReaderTools.clampPageInterval(-50) == 10
+                        && ReaderTools.clampPageInterval(999) == 120, "");
+        check("autopage interval snaps to 10s steps",
+                ReaderTools.clampPageInterval(34) == 30
+                        && ReaderTools.clampPageInterval(36) == 40
+                        && ReaderTools.clampPageInterval(115) == 120, "");
+        check("autopage interval step up/down",
+                ReaderTools.stepPageInterval(30, 1) == 40
+                        && ReaderTools.stepPageInterval(30, -1) == 20
+                        && ReaderTools.stepPageInterval(120, 1) == 120
+                        && ReaderTools.stepPageInterval(10, -1) == 10, "");
+        check("autopage has next page",
+                ReaderTools.hasNextPage(0, 188)
+                        && ReaderTools.hasNextPage(186, 188)
+                        && !ReaderTools.hasNextPage(187, 188), "");
+        check("autopage last/single/empty stops",
+                !ReaderTools.hasNextPage(0, 1)
+                        && !ReaderTools.hasNextPage(0, 0)
+                        && !ReaderTools.hasNextPage(-1, 10), "");
+
         // v1.4 reading stats
         java.util.TimeZone dhaka = java.util.TimeZone.getTimeZone("Asia/Dhaka");
         java.util.Calendar cal = java.util.Calendar.getInstance(dhaka);
