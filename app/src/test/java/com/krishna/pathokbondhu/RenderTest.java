@@ -24,7 +24,7 @@ import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34, qualifiers = "w412dp-h915dp-xxhdpi",
-        manifest = "/home/hatch/workspace/book-app/.build/build9/AndroidManifest.xml",
+        manifest = "/home/hatch/workspace/book-app/.build/build11/AndroidManifest.xml",
         resourceDir = "/home/hatch/workspace/book-app/app/src/main/res")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class RenderTest {
@@ -227,7 +227,7 @@ public class RenderTest {
                 a.show(MainActivity.SCREEN_SETTINGS);
                 ShadowLooper.idleMainLooper();
                 assertNotNull(findText(a.getWindow().getDecorView(), "Developed by Krishna Dhar"));
-                assertNotNull(findText(a.getWindow().getDecorView(), "1.7"));
+                assertNotNull(findText(a.getWindow().getDecorView(), Version.NAME));
                 assertNotNull("storage card missing", findText(
                         a.getWindow().getDecorView(), en ? "Storage" : "জায়গা"));
                 assertNotNull("autoscan toggle missing", findText(
@@ -669,6 +669,114 @@ public class RenderTest {
         ShadowLooper.idleMainLooper();
         assertEquals(-1f, a.getWindow().getAttributes().screenBrightness, 0.001f);
         System.out.println("READER TOOLS OK");
+    }
+
+
+    static int countClass(View v, Class<?> cls) {
+        int n = cls.isInstance(v) ? 1 : 0;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++)
+                n += countClass(g.getChildAt(i), cls);
+        }
+        return n;
+    }
+
+    static void waitReaderText(MainActivity a) throws Exception {
+        for (int i = 0; i < 50; i++) {
+            Thread.sleep(100);
+            ShadowLooper.idleMainLooper();
+            if (findText(a.getWindow().getDecorView(), "পাঠকবন্ধুতে") != null) return;
+        }
+        fail("reader text never loaded");
+    }
+
+    @Test public void nightModeToggleWarmthAndPersistence() throws Exception {
+        Context ctx = RuntimeEnvironment.getApplication();
+        android.content.SharedPreferences prefs = ctx.getSharedPreferences(
+                "pathokbondhu", Context.MODE_PRIVATE);
+        prefs.edit().putBoolean("lang_en", false).putInt("theme", 2)
+                .putBoolean("night_mode", false).remove("night_strength").commit();
+        List<Books.Book> seeded = seed(ctx);
+        MainActivity a = Robolectric.buildActivity(MainActivity.class)
+                .create().start().resume().visible().get();
+        ShadowLooper.idleMainLooper();
+        a.openBook(seeded.get(0)); // epub with inline image
+        waitReaderText(a);
+        render(a, "/home/hatch/workspace/book-app/test-render-night-off-bn.png");
+        int themeInk = MainActivity.THEMES[2].ink;
+        TextView bodyOff = findText(a.getWindow().getDecorView(), "পাঠকবন্ধুতে");
+        assertEquals("night off = theme ink", themeInk,
+                bodyOff.getCurrentTextColor());
+
+        // moon button beside ☀ toggles on, remembered in prefs
+        TextView moon = findText(a.getWindow().getDecorView(), "☾");
+        assertNotNull("moon button missing", moon);
+        moon.performClick();
+        ShadowLooper.idleMainLooper();
+        assertTrue("night pref on", prefs.getBoolean("night_mode", false));
+        waitReaderText(a);
+        TextView bodyOn = findText(a.getWindow().getDecorView(), "পাঠকবন্ধুতে");
+        int expectInk = NightMode.lerpColor(themeInk, NightMode.PAGE_INK,
+                NightMode.factor(NightMode.STRENGTH_DEFAULT));
+        assertEquals("night on = warm cream ink", expectInk,
+                bodyOn.getCurrentTextColor());
+        render(a, "/home/hatch/workspace/book-app/test-render-night-on-bn.png");
+
+        // tools panel: নাইট মোড toggle + উষ্ণতা slider beside brightness
+        TextView sun = findText(a.getWindow().getDecorView(), "☀");
+        assertNotNull(sun);
+        sun.performClick();
+        ShadowLooper.idleMainLooper();
+        assertNotNull("night label", findText(
+                a.getWindow().getDecorView(), "নাইট মোড"));
+        assertNotNull("warmth label", findText(
+                a.getWindow().getDecorView(), "উষ্ণতা"));
+        assertTrue("warmth+brightness sliders",
+                countClass(a.getWindow().getDecorView(),
+                        android.widget.SeekBar.class) >= 2);
+        render(a, "/home/hatch/workspace/book-app/test-render-night-panel-bn.png");
+
+        // warmth change applies live and persists
+        prefs.edit().putInt("night_strength", 40).commit();
+        a.applyNightLive();
+        ShadowLooper.idleMainLooper();
+        TextView body40 = findText(a.getWindow().getDecorView(), "পাঠকবন্ধুতে");
+        assertEquals("warmth 40 live ink",
+                NightMode.lerpColor(themeInk, NightMode.PAGE_INK, 0.4f),
+                body40.getCurrentTextColor());
+        assertEquals(40, prefs.getInt("night_strength", -1));
+
+        // moon again: off restores exactly the theme look
+        TextView moon2 = findText(a.getWindow().getDecorView(), "☾");
+        assertNotNull(moon2);
+        moon2.performClick();
+        ShadowLooper.idleMainLooper();
+        assertFalse("night pref off", prefs.getBoolean("night_mode", true));
+        waitReaderText(a);
+        TextView bodyBack = findText(a.getWindow().getDecorView(), "পাঠকবন্ধুতে");
+        assertEquals("night off restores theme ink", themeInk,
+                bodyBack.getCurrentTextColor());
+
+        // CBZ page image gets the warm filter when on, none when off
+        prefs.edit().putBoolean("night_mode", true).commit();
+        a.openBook(seeded.get(2));
+        for (int i = 0; i < 50; i++) {
+            Thread.sleep(100); ShadowLooper.idleMainLooper();
+            if (findText(a.getWindow().getDecorView(), "/ 3") != null) break;
+        }
+        android.widget.ImageView page = (android.widget.ImageView) findByClass(
+                a.getWindow().getDecorView(), android.widget.ImageView.class);
+        assertNotNull("cbz page image", page);
+        assertNotNull("cbz warm filter on", page.getColorFilter());
+        render(a, "/home/hatch/workspace/book-app/test-render-night-cbz-bn.png");
+        prefs.edit().putBoolean("night_mode", false).commit();
+        a.openBook(seeded.get(2));
+        ShadowLooper.idleMainLooper();
+        android.widget.ImageView pageOff = (android.widget.ImageView) findByClass(
+                a.getWindow().getDecorView(), android.widget.ImageView.class);
+        assertNull("cbz filter off", pageOff.getColorFilter());
+        System.out.println("NIGHT MODE OK");
     }
 
     @Test public void emptyLibraryRenders() throws Exception {

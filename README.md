@@ -39,6 +39,11 @@ books, and free books online, in one place.
   Brightness slider in the reader (remembered), auto-scroll in text
   books (adjustable speed, touch pauses), and reading stats on Home
   and in Settings (today / last 7 days / pages / streak, local only).
+- **নাইট মোড / Night Mode** (v1.10) — পড়ার পাতায় ☀-এর পাশে ☾ বাটন:
+  এক চাপে উষ্ণ গাঢ় বাদামি পাতা আর নরম ক্রিম লেখা, সব বইয়ে (PDF-সহ)।
+  ☀ প্যানেলে উষ্ণতার স্লাইডার, পছন্দ মনে থাকে। Moon button beside ☀
+  in the reader: warm dark-brown page, soft cream text, every format,
+  warmth slider with live preview, remembered.
 - **খোঁজা / Search** (v1.1) — নাম বা লেখক দিয়ে লাইব্রেরিতে বই খোঁজা।
   Search the library by title or author.
 - **সব ধরনের ফরম্যাট / All common formats** — PDF, EPUB, TXT, FB2, HTML,

@@ -8,6 +8,8 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -48,10 +50,11 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * পাঠকবন্ধু / PathokBondhu v1.7 — greeting says the reader's own name
- * (asked once on fresh install, never on upgrade), popular online shelf,
- * real covers, black-gold logo, auto-scan, swipe page-turn, brightness,
- * auto-scroll, stats, no-copy reference books.
+ * পাঠকবন্ধু / PathokBondhu v1.10 — নাইট মোড / Night Mode (warm soft
+ * night reading, moon button + warmth slider), greeting says the
+ * reader's own name (asked once on fresh install, never on upgrade),
+ * popular online shelf, real covers, black-gold logo, auto-scan,
+ * swipe page-turn, brightness, auto-scroll, stats, no-copy books.
  * Own PDF/EPUB/TXT + free online books (Bangla Wikisource, Gutenberg).
  * Plain Android views, no dependencies. Three themes, বাংলা | EN.
  */
@@ -108,6 +111,9 @@ public class MainActivity extends Activity {
     private PdfRenderer pdfRenderer;
     private ParcelFileDescriptor pdfFd;
     private ImageView pdfImage;
+    private SwipeFrameLayout readerFrame;
+    private final List<ImageView> readerImageViews = new ArrayList<>();
+    private TextView nightWarmthLabel;
     private TextView pdfPageLabel;
     private int pendingPageAnimDir = 0; // swipe direction awaiting new page bitmap
 
@@ -278,7 +284,7 @@ public class MainActivity extends Activity {
     }
 
     private TextView pillButton(String s, boolean primary, View.OnClickListener click) {
-        Pal p = pal();
+        Pal p = screen == SCREEN_READER ? readerPal() : pal();
         TextView b = tv(s, 15, primary ? p.accInk : p.ink, true);
         b.setGravity(Gravity.CENTER);
         b.setPadding(dp(16), dp(11), dp(16), dp(11));
@@ -375,7 +381,7 @@ public class MainActivity extends Activity {
     void show(int which) {
         if (which != SCREEN_READER) stopAutoScroll();
         screen = which;
-        Pal p = pal();
+        Pal p = which == SCREEN_READER ? readerPal() : pal();
         getWindow().setStatusBarColor(p.bg);
         getWindow().setNavigationBarColor(p.bg);
         applyBrightness(which == SCREEN_READER);
@@ -2173,7 +2179,7 @@ public class MainActivity extends Activity {
     }
 
     private View readerHeader() {
-        Pal p = pal();
+        Pal p = readerPal();
         LinearLayout r = row();
         r.setPadding(dp(10), dp(12), dp(12), dp(8));
         TextView back = tv("←", 26, p.ink, false);
@@ -2213,6 +2219,12 @@ public class MainActivity extends Activity {
             markActivity();
         });
         r.addView(tools);
+        // v1.10 নাইট মোড: moon toggles warm night reading (remembered)
+        TextView moon = tv("☾", 24, nightOn() ? NightMode.GOLD : p.ink, false);
+        moon.setPadding(dp(10), dp(6), dp(4), dp(8));
+        moon.setContentDescription(t("নাইট মোড", "Night Mode"));
+        moon.setOnClickListener(v -> toggleNightMode());
+        r.addView(moon);
         TextView bm = tv("⚑", 22, p.acc, false);
         bm.setPadding(dp(8), dp(8), dp(6), dp(8));
         bm.setOnClickListener(v -> addBookmark());
@@ -2238,8 +2250,85 @@ public class MainActivity extends Activity {
         getWindow().setAttributes(lp);
     }
 
-    private View readerToolsPanel() {
+    // ---- v1.10: নাইট মোড / Night Mode ----
+    boolean nightOn() { return prefs.getBoolean("night_mode", false); }
+    int nightStrength() {
+        return NightMode.clampStrength(
+                prefs.getInt("night_strength", NightMode.STRENGTH_DEFAULT));
+    }
+
+    /** Reader palette: theme colours blended toward warm night colours
+     *  by the warmth strength; exactly the theme when Night Mode is off. */
+    private Pal readerPal() {
         Pal p = pal();
+        if (!nightOn()) return p;
+        float f = NightMode.factor(nightStrength());
+        return new Pal(
+                NightMode.lerpColor(p.bg, NightMode.CHROME_BG, f),
+                NightMode.lerpColor(p.card, NightMode.CHROME_CARD, f),
+                NightMode.lerpColor(p.ink, NightMode.CHROME_INK, f),
+                NightMode.lerpColor(p.mut, NightMode.CHROME_MUT, f),
+                NightMode.lerpColor(p.acc, NightMode.GOLD, f),
+                NightMode.lerpColor(p.accInk, NightMode.CHROME_BG, f),
+                NightMode.lerpColor(p.line, NightMode.CHROME_LINE, f),
+                NightMode.lerpColor(p.chip, NightMode.CHROME_CARD, f));
+    }
+
+    private int nightPageBg() {
+        return nightOn()
+                ? NightMode.lerpColor(pal().bg, NightMode.PAGE_BG,
+                        NightMode.factor(nightStrength()))
+                : pal().bg;
+    }
+
+    private int nightPageInk() {
+        return nightOn()
+                ? NightMode.lerpColor(pal().ink, NightMode.PAGE_INK,
+                        NightMode.factor(nightStrength()))
+                : pal().ink;
+    }
+
+    /** Moon button / panel toggle: remembered across books and opens.
+     *  Rebuilds the reader (page/scroll preserved) so chrome recolours. */
+    void toggleNightMode() {
+        saveReaderProgress();
+        boolean on = !nightOn();
+        prefs.edit().putBoolean("night_mode", on).apply();
+        markActivity();
+        toast(on ? t("নাইট মোড চালু", "Night Mode on")
+                : t("নাইট মোড বন্ধ", "Night Mode off"));
+        if (screen == SCREEN_READER) show(SCREEN_READER);
+    }
+
+    /** Live warmth preview while sliding: page/text/images only, no
+     *  rebuild, touches untouched. Off (or strength 0) = identity. */
+    void applyNightLive() {
+        boolean on = nightOn();
+        int strength = nightStrength();
+        if (pdfImage != null && readerBook != null) {
+            if (!on) pdfImage.setColorFilter(null);
+            else if ("pdf".equals(readerBook.type))
+                pdfImage.setColorFilter(new ColorMatrixColorFilter(
+                        new ColorMatrix(NightMode.pageMatrix(strength))));
+            else // cbz: warm dim, never inverted
+                pdfImage.setColorFilter(new ColorMatrixColorFilter(
+                        new ColorMatrix(NightMode.imageMatrix(strength))));
+        }
+        if (readerFrame != null)
+            readerFrame.setBackgroundColor(on ? NightMode.lerpColor(
+                    theme() == 0 ? 0xFF05080D : pal().bg, NightMode.CHROME_BG,
+                    NightMode.factor(strength))
+                    : (theme() == 0 ? 0xFF05080D : pal().bg));
+        for (TextView v : readerTextViews) v.setTextColor(nightPageInk());
+        if (readerScroll != null)
+            readerScroll.setBackgroundColor(nightPageBg());
+        for (ImageView iv : readerImageViews)
+            iv.setColorFilter(on ? new ColorMatrixColorFilter(
+                    new ColorMatrix(NightMode.imageMatrix(strength))) : null);
+    }
+
+    private View readerToolsPanel() {
+        Pal p = readerPal();
         LinearLayout panel = column();
         panel.setBackground(rounded(p.card, p.line, 18));
         panel.setPadding(dp(16), dp(12), dp(16), dp(12));
@@ -2247,6 +2336,41 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         pp.leftMargin = dp(14); pp.rightMargin = dp(14); pp.bottomMargin = dp(8);
         panel.setLayoutParams(pp);
+
+        // নাইট মোড row (all formats): toggle + warmth slider, live preview
+        LinearLayout nrow = row();
+        nrow.addView(tv("☾ " + t("নাইট মোড", "Night Mode"), 15, p.ink, true));
+        View nspacer = new View(this);
+        nrow.addView(nspacer, lp(0, 1));
+        ((LinearLayout.LayoutParams) nspacer.getLayoutParams()).weight = 1;
+        nrow.addView(pillButton(nightOn() ? t("চালু", "On") : t("বন্ধ", "Off"),
+                nightOn(), v -> toggleNightMode()));
+        panel.addView(nrow);
+        LinearLayout wrow = row();
+        wrow.addView(tv(t("উষ্ণতা", "Warmth"), 14, p.mut, false));
+        SeekBar warmth = new SeekBar(this);
+        warmth.setMax(100);
+        warmth.setProgress(nightStrength());
+        warmth.setEnabled(nightOn());
+        LinearLayout.LayoutParams wp = lp(0, ViewGroup.LayoutParams.WRAP_CONTENT);
+        wp.weight = 1; wp.leftMargin = dp(8); wp.rightMargin = dp(8);
+        wrow.addView(warmth, wp);
+        nightWarmthLabel = tv(num(nightStrength()) + "%", 14, p.mut, true);
+        wrow.addView(nightWarmthLabel);
+        warmth.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar s, int progress, boolean fromUser) {
+                if (!fromUser) return;
+                prefs.edit().putInt("night_strength", progress).apply();
+                if (nightWarmthLabel != null)
+                    nightWarmthLabel.setText(num(progress) + "%");
+                applyNightLive(); // live preview on the page below
+                markActivity();
+            }
+            public void onStartTrackingTouch(SeekBar s) {}
+            public void onStopTrackingTouch(SeekBar s) {}
+        });
+        panel.addView(wrow);
+        panel.addView(spacer(8));
 
         // brightness row (all formats)
         LinearLayout brow = row();
@@ -2459,12 +2583,14 @@ public class MainActivity extends Activity {
     }
 
     private View readerBody() {
-        Pal p = pal();
+        Pal p = readerPal();
         readerScroll = null;
         readerContent = null;
         readerTextView = null;
         readerTextViews.clear();
+        readerImageViews.clear();
         pdfImage = null;
+        readerFrame = null;
         if (readerBook == null) return new View(this);
         if ("pdf".equals(readerBook.type) || "cbz".equals(readerBook.type)) {
             SwipeFrameLayout frame = new SwipeFrameLayout(this);
@@ -2474,11 +2600,12 @@ public class MainActivity extends Activity {
             frame.setTapListener(dir -> turnPageSwipe(dir));
             frame.setHoldListener(() -> longPressPage());
             frame.setTouchDownListener(() -> markActivity());
-            frame.setBackgroundColor(theme() == 0 ? 0xFF05080D : p.bg);
+            readerFrame = frame;
             pdfImage = new ImageView(this);
             pdfImage.setScaleType(ImageView.ScaleType.FIT_CENTER);
             frame.addView(pdfImage, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            applyNightLive();
             loadPageBook();
             return frame;
         }
@@ -2495,6 +2622,7 @@ public class MainActivity extends Activity {
         });
         readerScroll = swipeScroll;
         readerScroll.setFillViewport(true);
+        readerScroll.setBackgroundColor(nightPageBg());
         readerTextViews.clear();
         readerTextView = readerTextBlock(t("বই খুলছে…", "Opening book…"));
         readerContent = readerTextView;
@@ -2508,7 +2636,7 @@ public class MainActivity extends Activity {
     }
 
     private View readerFooter() {
-        Pal p = pal();
+        Pal p = readerPal();
         LinearLayout r = row();
         r.setPadding(dp(16), dp(8), dp(16), dp(14));
         if (readerBook != null && ("pdf".equals(readerBook.type) || "cbz".equals(readerBook.type))) {
@@ -2532,7 +2660,7 @@ public class MainActivity extends Activity {
         TextView v = new TextView(this);
         v.setText(text);
         v.setTextSize(fontSp());
-        v.setTextColor(pal().ink);
+        v.setTextColor(nightPageInk());
         v.setTypeface(Typeface.SERIF);
         v.setLineSpacing(0, 1.55f);
         v.setPadding(dp(22), dp(10), dp(22), dp(10));
@@ -2569,6 +2697,7 @@ public class MainActivity extends Activity {
                                     Bitmap bmp = Covers.decodeDownscaled(bl.image, 1080);
                                     if (bmp == null) continue;
                                     ImageView iv = new ImageView(this);
+                                    readerImageViews.add(iv);
                                     iv.setImageBitmap(bmp);
                                     iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
                                     int ih = Math.max(1, (int) ((long) imgW * bmp.getHeight()
@@ -2582,6 +2711,7 @@ public class MainActivity extends Activity {
                                 }
                             }
                             readerContent = col;
+                            applyNightLive();
                             readerTextView = readerTextViews.isEmpty() ? null
                                     : readerTextViews.get(0);
                             readerScroll.removeAllViews();
