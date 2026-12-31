@@ -1,4 +1,6 @@
 import com.krishna.pathokbondhu.Books;
+import com.krishna.pathokbondhu.Online;
+import com.krishna.pathokbondhu.Shelf;
 import com.krishna.pathokbondhu.Extract;
 import com.krishna.pathokbondhu.Scan;
 import com.krishna.pathokbondhu.PdfText;
@@ -413,6 +415,86 @@ public class TestMain {
                 && Books.fmtSize(1536L * 1024 * 1024, true).equals("1.5 GB")
                 && Books.fmtSize(12 * 1024, false).equals("১২ কেবি"),
                 Books.fmtSize(687L * 1024 * 1024, false));
+
+
+        // ---- v1.6 popular shelf ----
+        java.util.List<Online.Item> curated = Shelf.curatedBangla();
+        check("shelf curated 24+", curated.size() >= 24, curated.size() + "");
+        java.util.Set<String> refs = new java.util.HashSet<>();
+        boolean curatedOk = true;
+        for (Online.Item it : curated) {
+            if (it.title.isEmpty() || it.author.isEmpty() || it.ref.isEmpty()
+                    || !"wikisource".equals(it.source) || !it.fromShelf
+                    || !refs.add(it.ref)) curatedOk = false;
+        }
+        check("shelf curated integrity", curatedOk, refs.size() + "/" + curated.size());
+        // bare titles are disambiguation stubs on bn.wikisource (near-empty
+        // export) and some famous books are not there at all: none may ship
+        String[] bannedRefs = {"দেবদাস", "গোরা", "শেষের কবিতা", "সঞ্চিতা",
+                "চোখের বালি", "পথের পাঁচালী", "নৌকাডুবি (রবীন্দ্রনাথ ঠাকুর)"};
+        boolean noStubs = true;
+        for (String b : bannedRefs) if (refs.contains(b)) noStubs = false;
+        check("shelf no stub/dead refs", noStubs, refs.toString());
+        check("shelf demo titles verified present",
+                refs.contains("গল্পগুচ্ছ (প্রথম খণ্ড)")
+                        && refs.contains("দেবদাস (শরৎচন্দ্র চট্টোপাধ্যায়)")
+                        && refs.contains("শ্রীকান্ত (প্রথম পর্ব)"), "");
+
+        // cache serialize roundtrip (offline Gutenberg shelf)
+        Online.Item pride = new Online.Item();
+        pride.title = "Pride and Prejudice"; pride.author = "Jane Austen";
+        pride.ref = "https://www.gutenberg.org/files/1342/1342-0.txt";
+        pride.source = "gutenberg";
+        pride.coverUrl = "https://www.gutenberg.org/cache/epub/1342/pg1342.cover.medium.jpg";
+        java.util.List<Online.Item> round = Shelf.deserialize(
+                Shelf.serialize(java.util.Collections.singletonList(pride)));
+        check("shelf cache roundtrip", round.size() == 1
+                && round.get(0).title.equals(pride.title)
+                && round.get(0).author.equals(pride.author)
+                && round.get(0).ref.equals(pride.ref)
+                && round.get(0).coverUrl.equals(pride.coverUrl)
+                && round.get(0).fromShelf, round.size() + "");
+        check("shelf cache junk safe",
+                Shelf.deserialize("not json").isEmpty()
+                        && Shelf.deserialize("").isEmpty()
+                        && Shelf.deserialize(null).isEmpty(), "");
+
+        // already-in-library matching
+        java.util.List<Books.Book> lib2 = new java.util.ArrayList<>();
+        Books.Book gg = new Books.Book();
+        gg.id = "x1"; gg.title = "গল্পগুচ্ছ"; gg.author = "রবীন্দ্রনাথ ঠাকুর";
+        lib2.add(gg);
+        Books.Book pp = new Books.Book();
+        pp.id = "x2"; pp.title = "Pride and Prejudice"; pp.author = "Jane Austen";
+        lib2.add(pp);
+        Books.Book other = new Books.Book();
+        other.id = "x3"; other.title = "দেবদাস"; other.author = "অন্য লেখক";
+        lib2.add(other);
+        check("shelf owned bangla volume match",
+                Shelf.findInLibrary(lib2, curated.get(0)) == gg, "");
+        check("shelf owned gutenberg match",
+                Shelf.findInLibrary(lib2, pride) == pp, "");
+        Online.Item devdas = null;
+        for (Online.Item it : curated) if (it.title.equals("দেবদাস")) devdas = it;
+        check("shelf author mismatch not owned",
+                devdas != null && Shelf.findInLibrary(lib2, devdas) == null, "");
+        check("shelf norm", Shelf.norm("গল্পগুচ্ছ (প্রথম খণ্ড)").equals(Shelf.norm("গল্পগুচ্ছ"))
+                && Shelf.norm("Pride and Prejudice!").equals("prideandprejudice"), "");
+
+        // Gutendex popular parsing on the saved live sample
+        String gutJson = new String(java.nio.file.Files.readAllBytes(
+                new File(dir, "gutendex.json").toPath()), StandardCharsets.UTF_8);
+        Online.Page gutPage = Online.parseGutendexPage(gutJson);
+        check("gutendex popular parse", !gutPage.items.isEmpty()
+                && gutPage.items.get(0).title.equals("Pride and Prejudice")
+                && gutPage.items.get(0).author.equals("Jane Austen")
+                && gutPage.items.get(0).coverUrl.contains("1342")
+                && gutPage.next.isEmpty(),
+                gutPage.items.isEmpty() ? "empty"
+                        : gutPage.items.get(0).author + " " + gutPage.items.get(0).coverUrl);
+        check("flipAuthor", Online.flipAuthor("Austen, Jane").equals("Jane Austen")
+                && Online.flipAuthor("Homer").equals("Homer")
+                && Online.flipAuthor("").equals(""), "");
 
         System.out.println("RESULT pass=" + pass + " fail=" + fail);
         if (fail > 0) System.exit(1);

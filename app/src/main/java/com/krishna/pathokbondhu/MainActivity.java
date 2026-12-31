@@ -48,7 +48,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * পাঠকবন্ধু / PathokBondhu v1.5 — real covers, black-gold logo, auto-scan,
+ * পাঠকবন্ধু / PathokBondhu v1.6 — popular online shelf, real covers, black-gold logo, auto-scan,
  * swipe page-turn, brightness, auto-scroll, stats, no-copy reference books.
  * Own PDF/EPUB/TXT + free online books (Bangla Wikisource, Gutenberg).
  * Plain Android views, no dependencies. Three themes, বাংলা | EN.
@@ -84,8 +84,15 @@ public class MainActivity extends Activity {
     // online state
     private String onlineSource = "wikisource";
     private List<Online.Item> onlineResults = new ArrayList<>();
+    private boolean onlineSearching = false; // false = popular shelf (v1.6)
     private String onlineQuery = "";
     private Online.Call onlineCall;
+    // v1.6 popular shelf state
+    private List<Online.Item> shelfGutenberg = new ArrayList<>();
+    private String shelfNext = "";
+    private boolean shelfLoading = false;
+    private boolean shelfTried = false;
+    private String shelfError = "";
 
     // reader state
     private String homeQuery = "";
@@ -364,6 +371,17 @@ public class MainActivity extends Activity {
             else if (which == SCREEN_ONLINE) buildOnline(content);
             else buildSettings(content);
             scroll.addView(content);
+            if (which == SCREEN_ONLINE) {
+                // v1.6: near the bottom of the Gutenberg shelf, load more
+                scroll.setOnScrollChangeListener((v, x, y, ox, oy) -> {
+                    View child = scroll.getChildAt(0);
+                    if (child != null && !onlineSearching
+                            && onlineSource.equals("gutenberg")
+                            && y + scroll.getHeight() >= child.getHeight() - dp(600)) {
+                        loadMoreShelf();
+                    }
+                });
+            }
             root.addView(scroll, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0));
             ((LinearLayout.LayoutParams) scroll.getLayoutParams()).weight = 1;
             root.addView(bottomNav());
@@ -461,6 +479,10 @@ public class MainActivity extends Activity {
     // ---------- home ----------
     /** Real book cover; gradient title cover as placeholder/fallback. */
     private View coverView(Books.Book b, int wDp, int hDp) {
+        return coverView(b, null, wDp, hDp);
+    }
+
+    private View coverView(Books.Book b, Online.Item onlineItem, int wDp, int hDp) {
         FrameLayout f = new FrameLayout(this);
         f.setLayoutParams(lp(dp(wDp), dp(hDp)));
         // placeholder: gradient + title + author (never a single letter)
@@ -501,7 +523,8 @@ public class MainActivity extends Activity {
                 outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(10));
             }
         });
-        Covers.loadInto(this, b, img, ph);
+        if (onlineItem != null) Covers.loadOnlineCover(this, onlineItem, img, ph);
+        else Covers.loadInto(this, b, img, ph);
         return f;
     }
 
@@ -741,10 +764,10 @@ public class MainActivity extends Activity {
         LinearLayout netCircles = row();
         netCircles.addView(sourceCircle("ব", t("বাংলা উইকিসংকলন", "Bangla Wikisource"),
                 t("ফ্রি বাংলা বই", "Free Bangla books"), 0xFF14653A, true,
-                v -> { onlineSource = "wikisource"; show(SCREEN_ONLINE); }));
+                v -> { onlineSource = "wikisource"; onlineSearching = false; onlineQuery = ""; show(SCREEN_ONLINE); }));
         netCircles.addView(sourceCircle("G", "Project Gutenberg",
                 t("ফ্রি ইংরেজি বই", "Free English books"), 0xFFBE3C3C, true,
-                v -> { onlineSource = "gutenberg"; show(SCREEN_ONLINE); }));
+                v -> { onlineSource = "gutenberg"; onlineSearching = false; onlineQuery = ""; show(SCREEN_ONLINE); }));
         netCard.addView(netCircles);
         content.addView(netCard);
     }
@@ -1478,38 +1501,55 @@ public class MainActivity extends Activity {
     // ---------- online ----------
     private void buildOnline(LinearLayout content) {
         Pal p = pal();
+        boolean wiki = onlineSource.equals("wikisource");
         // source segmented control
         LinearLayout seg = row();
         seg.setBackground(rounded(p.card, p.line, 16));
         seg.setPadding(dp(4), dp(4), dp(4), dp(4));
-        seg.addView(segItem(t("বাংলা উইকিসংকলন", "Bangla Wikisource"),
-                onlineSource.equals("wikisource"), () -> {
-                    onlineSource = "wikisource"; onlineResults.clear(); show(SCREEN_ONLINE);
-                }));
-        seg.addView(segItem("Project Gutenberg",
-                onlineSource.equals("gutenberg"), () -> {
-                    onlineSource = "gutenberg"; onlineResults.clear(); show(SCREEN_ONLINE);
-                }));
+        seg.addView(segItem(t("বাংলা উইকিসংকলন", "Bangla Wikisource"), wiki, () -> {
+            onlineSource = "wikisource";
+            onlineSearching = false; onlineQuery = "";
+            show(SCREEN_ONLINE);
+        }));
+        seg.addView(segItem("Project Gutenberg", !wiki, () -> {
+            onlineSource = "gutenberg";
+            onlineSearching = false; onlineQuery = "";
+            show(SCREEN_ONLINE);
+        }));
         content.addView(seg);
         content.addView(spacer(14));
 
         LinearLayout searchRow = row();
         EditText input = new EditText(this);
-        input.setHint(onlineSource.equals("wikisource")
+        input.setHint(wiki
                 ? t("বই বা লেখকের নাম লেখো…", "Type a book or author name…")
                 : t("Search book or author…", "Search book or author…"));
         input.setText(onlineQuery);
+        if (!onlineQuery.isEmpty()) input.setSelection(onlineQuery.length());
         input.setTextColor(p.ink);
         input.setHintTextColor(p.mut);
         input.setSingleLine(true);
         input.setBackground(rounded(p.card, p.line, 14));
         input.setPadding(dp(16), dp(12), dp(16), dp(12));
+        input.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence c, int a, int b, int n) {}
+            public void onTextChanged(CharSequence c, int a, int b, int n) {}
+            public void afterTextChanged(Editable e) {
+                // clearing the search brings the popular shelf back
+                if (e.toString().trim().isEmpty() && onlineSearching) {
+                    onlineSearching = false;
+                    onlineQuery = "";
+                    ui.post(() -> { if (screen == SCREEN_ONLINE) show(SCREEN_ONLINE); });
+                }
+            }
+        });
         searchRow.addView(input, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT));
         ((LinearLayout.LayoutParams) input.getLayoutParams()).weight = 1;
         TextView go = pillButton(t("খুঁজো", "Search"), true, v -> {
             onlineQuery = input.getText().toString().trim();
             if (onlineQuery.isEmpty()) {
-                toast(t("আগে বই বা লেখকের নাম লেখো।", "Type a book or author name first."));
+                onlineSearching = false;
+                show(SCREEN_ONLINE);
                 return;
             }
             searchOnline();
@@ -1523,50 +1563,209 @@ public class MainActivity extends Activity {
         content.addView(tv(t("এখানে শুধু ফ্রি বই আছে। বইয়ে চাপ দিলে লাইব্রেরিতে সেভ হয়ে পড়া শুরু হবে।",
                 "Only free books here. Tap a book to save it to your library and start reading."),
                 13, p.mut, false));
+        content.addView(spacer(16));
+
+        if (onlineSearching) {
+            content.addView(tv(t("খোঁজার ফল", "Search results"), 20, p.ink, true));
+            content.addView(spacer(4));
+            content.addView(tv(t("খোঁজা মুছে ফেললেই জনপ্রিয় বই ফিরে আসবে।",
+                    "Clear the search to return to popular books."), 13, p.mut, false));
+            content.addView(spacer(14));
+            addOnlineGrid(content, onlineResults);
+            return;
+        }
+
+        // v1.6 popular shelf: books are already here, no search needed
+        content.addView(tv(wiki
+                ? t("জনপ্রিয় বাংলা বই", "Popular Bangla books")
+                : t("জনপ্রিয় ইংরেজি বই", "Popular English books"), 20, p.ink, true));
+        content.addView(spacer(4));
+        content.addView(tv(t("খোঁজা ছাড়াই বেছে পড়ো, চাপ দিলেই নামবে।",
+                "Pick one and read — no searching needed. Tap to download."),
+                13, p.mut, false));
         content.addView(spacer(14));
 
-        if (onlineResults.isEmpty()) {
-            LinearLayout hint = card();
-            hint.setGravity(Gravity.CENTER);
-            TextView icon = tv("◎", 40, p.acc, false);
-            icon.setGravity(Gravity.CENTER);
-            hint.addView(icon);
-            hint.addView(spacer(8));
-            TextView msg = tv(onlineSource.equals("wikisource")
-                    ? t("যেমন: গল্পগুচ্ছ, দেবদাস, নজরুল", "Try: গল্পগুচ্ছ, দেবদাস, নজরুল")
-                    : t("যেমন: Pride and Prejudice, Sherlock Holmes",
-                        "Try: Pride and Prejudice, Sherlock Holmes"), 15, p.mut, false);
-            msg.setGravity(Gravity.CENTER);
-            hint.addView(msg);
-            content.addView(hint);
-        } else {
-            LinearLayout list = card();
-            for (Online.Item item : onlineResults) {
-                LinearLayout r = row();
-                r.setPadding(0, dp(10), 0, dp(10));
+        if (wiki) {
+            addOnlineGrid(content, Shelf.curatedBangla());
+            return;
+        }
+        ensureGutenbergShelf();
+        if (shelfGutenberg.isEmpty()) {
+            LinearLayout state = card();
+            state.setGravity(Gravity.CENTER);
+            if (shelfLoading) {
+                ProgressBar bar = new ProgressBar(this);
+                state.addView(bar);
+                state.addView(spacer(10));
+                TextView msg = tv(t("বই আসছে…", "Books are coming…"), 15, p.mut, false);
+                msg.setGravity(Gravity.CENTER);
+                state.addView(msg);
+            } else {
+                TextView msg = tv(t(onlineErrorBn(
+                                shelfError.isEmpty() ? "network" : shelfError),
+                        onlineErrorEn(shelfError.isEmpty() ? "network" : shelfError)),
+                        15, p.mut, false);
+                msg.setGravity(Gravity.CENTER);
+                state.addView(msg);
+                state.addView(spacer(12));
+                TextView retry = pillButton(t("আবার চেষ্টা করুন", "Try again"), true,
+                        v -> { shelfTried = false; shelfError = ""; ensureGutenbergShelf();
+                               show(SCREEN_ONLINE); });
+                LinearLayout.LayoutParams rp = lp(ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+                rp.gravity = Gravity.CENTER_HORIZONTAL;
+                state.addView(retry, rp);
+            }
+            content.addView(state);
+            return;
+        }
+        addOnlineGrid(content, shelfGutenberg);
+        if (!shelfNext.isEmpty()) {
+            TextView more = pillButton(shelfLoading
+                    ? t("বই আসছে…", "Loading…")
+                    : t("আরো বই দেখাও", "Show more books"), false,
+                    v -> loadMoreShelf());
+            LinearLayout.LayoutParams mp = lp(ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            mp.gravity = Gravity.CENTER_HORIZONTAL;
+            mp.topMargin = dp(4);
+            mp.bottomMargin = dp(10);
+            content.addView(more, mp);
+        }
+    }
+
+    /** 2-column cards: cover, title, author, নামাও / লাইব্রেরিতে আছে. */
+    private void addOnlineGrid(LinearLayout content, List<Online.Item> items) {
+        Pal p = pal();
+        for (int i = 0; i < items.size(); i += 2) {
+            LinearLayout rowL = row();
+            rowL.setGravity(Gravity.TOP);
+            for (int j = 0; j < 2; j++) {
+                if (i + j >= items.size()) {
+                    View empty = new View(this);
+                    LinearLayout.LayoutParams ep = lp(0, 1);
+                    ep.weight = 1;
+                    ep.leftMargin = dp(7);
+                    rowL.addView(empty, ep);
+                    continue;
+                }
+                Online.Item item = items.get(i + j);
+                Books.Book owned = Shelf.findInLibrary(books, item);
+                LinearLayout cell = column();
+                cell.setBackground(rounded(p.card, p.line, 20));
+                cell.setPadding(dp(14), dp(14), dp(14), dp(14));
                 Books.Book fake = new Books.Book();
                 fake.title = item.title;
-                r.addView(coverView(fake, 52, 74));
-                LinearLayout mid = column();
-                mid.setPadding(dp(14), 0, dp(8), 0);
-                TextView title = tv(item.title, 17, p.ink, true);
+                fake.author = item.author;
+                View cover = coverView(fake, item, 104, 148);
+                LinearLayout.LayoutParams cp = lp(dp(104), dp(148));
+                cp.gravity = Gravity.CENTER_HORIZONTAL;
+                cell.addView(cover, cp);
+                TextView title = tv(item.title, 16, p.ink, true);
                 title.setMaxLines(2);
                 title.setEllipsize(TextUtils.TruncateAt.END);
-                mid.addView(title);
+                LinearLayout.LayoutParams tp = lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+                tp.topMargin = dp(10);
+                cell.addView(title, tp);
                 if (!item.author.isEmpty()) {
                     TextView au = tv(item.author, 13, p.mut, false);
                     au.setMaxLines(2);
                     au.setEllipsize(TextUtils.TruncateAt.END);
-                    mid.addView(au);
+                    cell.addView(au);
                 }
-                r.addView(mid, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT));
-                ((LinearLayout.LayoutParams) mid.getLayoutParams()).weight = 1;
-                r.addView(pillButton(t("পড়ো", "Read"), false, v -> openOnline(item)));
-                r.setOnClickListener(v -> openOnline(item));
-                list.addView(r);
+                cell.addView(spacer(10));
+                TextView btn = pillButton(owned != null
+                        ? t("লাইব্রেরিতে আছে", "In your library")
+                        : t("নামাও", "Download"), owned == null,
+                        v -> openOnline(item));
+                btn.setTextSize(14);
+                cell.addView(btn, lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT));
+                cell.setOnClickListener(v -> openOnline(item));
+                LinearLayout.LayoutParams cellP = lp(0, ViewGroup.LayoutParams.WRAP_CONTENT);
+                cellP.weight = 1;
+                if (j == 0) cellP.rightMargin = dp(7); else cellP.leftMargin = dp(7);
+                cellP.bottomMargin = dp(14);
+                rowL.addView(cell, cellP);
             }
-            content.addView(list);
+            content.addView(rowL);
         }
+    }
+
+    /** Gutenberg shelf: cached copy first (offline-safe), then one live
+     *  refresh per app session. No infinite retry. */
+    private void ensureGutenbergShelf() {
+        if (shelfGutenberg.isEmpty()) {
+            shelfGutenberg = Shelf.deserialize(
+                    prefs.getString("shelf_gutenberg", ""));
+            shelfNext = prefs.getString("shelf_gutenberg_next", "");
+        }
+        if (shelfTried || shelfLoading) return;
+        shelfTried = true;
+        shelfLoading = true;
+        final Online.Call call = new Online.Call();
+        new Thread(() -> {
+            try {
+                Online.Page page = Online.popularGutenberg(call, "");
+                for (Online.Item it : page.items) it.fromShelf = true;
+                ui.post(() -> {
+                    shelfLoading = false;
+                    shelfError = "";
+                    shelfGutenberg = page.items;
+                    shelfNext = page.next;
+                    cacheShelf();
+                    if (screen == SCREEN_ONLINE && !onlineSearching) show(SCREEN_ONLINE);
+                });
+            } catch (Online.Error e) {
+                ui.post(() -> {
+                    shelfLoading = false;
+                    if (shelfGutenberg.isEmpty()) shelfError = e.kind;
+                    if (screen == SCREEN_ONLINE && !onlineSearching) show(SCREEN_ONLINE);
+                });
+            }
+        }).start();
+    }
+
+    private void loadMoreShelf() {
+        if (shelfLoading || shelfNext.isEmpty()) return;
+        shelfLoading = true;
+        final String nextUrl = shelfNext;
+        final Online.Call call = new Online.Call();
+        new Thread(() -> {
+            try {
+                Online.Page page = Online.popularGutenberg(call, nextUrl);
+                ui.post(() -> {
+                    shelfLoading = false;
+                    for (Online.Item it : page.items) {
+                        it.fromShelf = true;
+                        boolean dup = false;
+                        for (Online.Item have : shelfGutenberg)
+                            if (have.ref.equals(it.ref)) { dup = true; break; }
+                        if (!dup) shelfGutenberg.add(it);
+                    }
+                    shelfNext = page.next;
+                    cacheShelf();
+                    if (screen == SCREEN_ONLINE && !onlineSearching) show(SCREEN_ONLINE);
+                });
+            } catch (Online.Error e) {
+                ui.post(() -> {
+                    shelfLoading = false;
+                    // keep what we have; stop paging instead of retrying forever
+                    shelfNext = "";
+                    if (screen == SCREEN_ONLINE && !onlineSearching) show(SCREEN_ONLINE);
+                });
+            }
+        }).start();
+    }
+
+    private void cacheShelf() {
+        List<Online.Item> keep = shelfGutenberg.size() > 96
+                ? shelfGutenberg.subList(0, 96) : shelfGutenberg;
+        prefs.edit()
+                .putString("shelf_gutenberg", Shelf.serialize(keep))
+                .putString("shelf_gutenberg_next", shelfNext)
+                .apply();
     }
 
     private View segItem(String label, boolean active, Runnable click) {
@@ -1613,6 +1812,7 @@ public class MainActivity extends Activity {
                 ui.post(() -> {
                     dismissProgress();
                     onlineResults = results;
+                    onlineSearching = true;
                     if (screen == SCREEN_ONLINE) show(SCREEN_ONLINE);
                 });
             } catch (Online.Error e) {
@@ -1626,6 +1826,8 @@ public class MainActivity extends Activity {
     }
 
     private void openOnline(Online.Item item) {
+        Books.Book owned = Shelf.findInLibrary(books, item);
+        if (owned != null) { openBook(owned); return; }
         final Online.Call call = new Online.Call();
         onlineCall = call;
         progressDialog(t("বই নামছে…", "Downloading book…"), call::cancel);
@@ -1634,11 +1836,18 @@ public class MainActivity extends Activity {
                 if (item.source.equals("wikisource")) {
                     try {
                         byte[] epub = Online.fetchWikisourceEpub(call, item.ref);
-                        ui.post(() -> {
-                            dismissProgress();
-                            saveBytesBookAndOpen(item.title, "", item.source, "epub", epub);
-                        });
-                        return;
+                        // A bare title can be a disambiguation stub whose
+                        // export is near-empty (~25 KB, no book text).
+                        // Never save that as a book; try plain text next.
+                        if (epub.length >= 32768) {
+                            ui.post(() -> {
+                                dismissProgress();
+                                saveBytesBookAndOpen(item.title,
+                                        item.fromShelf ? item.author : "",
+                                        item.source, "epub", epub);
+                            });
+                            return;
+                        }
                     } catch (Online.Error epubError) {
                         if ("cancelled".equals(epubError.kind)
                                 || "network".equals(epubError.kind)) throw epubError;
@@ -1648,10 +1857,13 @@ public class MainActivity extends Activity {
                 String text = item.source.equals("wikisource")
                         ? Online.fetchWikisourceText(call, item.ref)
                         : Online.fetchGutenbergText(call, item.ref);
+                if (text.trim().length() < 1500)
+                    throw new Online.Error("notfound", "stub page, no book text");
                 ui.post(() -> {
                     dismissProgress();
                     saveTextBookAndOpen(item.title,
-                            item.source.equals("gutenberg") ? item.author : "",
+                            item.source.equals("gutenberg") || item.fromShelf
+                                    ? item.author : "",
                             item.source, text);
                 });
             } catch (Online.Error e) {

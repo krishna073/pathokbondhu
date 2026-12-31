@@ -224,6 +224,60 @@ public final class Covers {
     }
 
     /**
+     * v1.6 online shelf cover: download the source's real cover once into
+     * the covers cache, then reuse it (also offline). Books without a
+     * cover URL keep the generated title-cover placeholder. Never crashes;
+     * a failed download just leaves the placeholder.
+     */
+    public static void loadOnlineCover(final Context ctx, final Online.Item item,
+                                       final ImageView image, final View placeholder) {
+        if (item == null || item.coverUrl == null || item.coverUrl.isEmpty()) return;
+        final String key = "online-" + Math.abs(item.coverUrl.hashCode());
+        image.setTag(key);
+        synchronized (MEM) {
+            Bitmap hit = MEM.get(key);
+            if (hit != null) {
+                image.setImageBitmap(hit);
+                if (placeholder != null) placeholder.setVisibility(View.GONE);
+                return;
+            }
+        }
+        final Context app = ctx.getApplicationContext();
+        POOL.execute(() -> {
+            Bitmap bmp = null;
+            try {
+                File cached = new File(coversDir(app), key + ".jpg");
+                if (cached.exists() && cached.length() > 0) {
+                    bmp = BitmapFactory.decodeFile(cached.getAbsolutePath());
+                }
+                if (bmp == null) {
+                    byte[] raw = Online.fetchBytes(new Online.Call(), item.coverUrl,
+                            2L * 1024 * 1024);
+                    bmp = decodeDownscaled(raw, 480);
+                    if (bmp != null) {
+                        File tmp = new File(cached.getParentFile(), key + ".tmp");
+                        try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                            bmp.compress(Bitmap.CompressFormat.JPEG, 86, fos);
+                        }
+                        if (!tmp.renameTo(cached)) tmp.delete();
+                    }
+                }
+            } catch (Exception ignored) {
+                // placeholder (generated title cover) stays
+            }
+            if (bmp == null) return;
+            final Bitmap show = bmp;
+            synchronized (MEM) { MEM.put(key, show); }
+            image.post(() -> {
+                if (key.equals(image.getTag())) {
+                    image.setImageBitmap(show);
+                    if (placeholder != null) placeholder.setVisibility(View.GONE);
+                }
+            });
+        });
+    }
+
+    /**
      * Load the real cover into the ImageView off-thread; placeholder stays
      * visible until the bitmap arrives (and forever if generation fails).
      */

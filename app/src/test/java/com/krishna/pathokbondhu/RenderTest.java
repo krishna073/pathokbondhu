@@ -24,7 +24,7 @@ import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34, qualifiers = "w412dp-h915dp-xxhdpi",
-        manifest = "/home/hatch/workspace/book-app/.build/build6/AndroidManifest.xml",
+        manifest = "/home/hatch/workspace/book-app/.build/build7/AndroidManifest.xml",
         resourceDir = "/home/hatch/workspace/book-app/app/src/main/res")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class RenderTest {
@@ -186,12 +186,24 @@ public class RenderTest {
                 ShadowLooper.idleMainLooper();
                 assertNotNull(findText(a.getWindow().getDecorView(),
                         en ? "Project Gutenberg" : "বাংলা উইকিসংকলন"));
+                // v1.6: popular shelf is already there, no search needed;
+                // seeded গল্পগুচ্ছ/দেবদাস are owned, others offer download
+                assertNotNull("popular shelf head missing", findText(
+                        a.getWindow().getDecorView(),
+                        en ? "Popular Bangla books" : "জনপ্রিয় বাংলা বই"));
+                assertNotNull("shelf book missing", findText(
+                        a.getWindow().getDecorView(), "শ্রীকান্ত"));
+                assertNotNull("owned label missing", findText(
+                        a.getWindow().getDecorView(),
+                        en ? "In your library" : "লাইব্রেরিতে আছে"));
+                assertNotNull("download label missing", findText(
+                        a.getWindow().getDecorView(), en ? "Download" : "নামাও"));
                 break;
             case "settings":
                 a.show(MainActivity.SCREEN_SETTINGS);
                 ShadowLooper.idleMainLooper();
                 assertNotNull(findText(a.getWindow().getDecorView(), "Developed by Krishna Dhar"));
-                assertNotNull(findText(a.getWindow().getDecorView(), "1.5"));
+                assertNotNull(findText(a.getWindow().getDecorView(), "1.6"));
                 assertNotNull("storage card missing", findText(
                         a.getWindow().getDecorView(), en ? "Storage" : "জায়গা"));
                 assertNotNull("autoscan toggle missing", findText(
@@ -695,5 +707,47 @@ public class RenderTest {
         assertEquals(0, Books.filter(loaded, "নেই").size());
         assertEquals(2, Books.filter(loaded, "").size());
         System.out.println("MIGRATION+SEARCH OK");
+    }
+
+    @Test public void gutenbergShelfFromCacheOffline() throws Exception {
+        Context ctx = RuntimeEnvironment.getApplication();
+        ctx.getSharedPreferences("pathokbondhu", Context.MODE_PRIVATE).edit()
+                .putBoolean("lang_en", false).putInt("theme", 2).commit();
+        List<Books.Book> seeded = seed(ctx);
+        Books.Book pride = seedBook(ctx, "s9", "Pride and Prejudice", "Jane Austen",
+                "txt", "sample.txt", 0, false, 0);
+        seeded.add(pride);
+        Books.save(ctx, seeded);
+        List<Online.Item> cached = new ArrayList<>();
+        Online.Item p1 = new Online.Item();
+        p1.title = "Pride and Prejudice"; p1.author = "Jane Austen";
+        p1.ref = "https://www.gutenberg.org/files/1342/1342-0.txt";
+        p1.source = "gutenberg";
+        cached.add(p1);
+        Online.Item p2 = new Online.Item();
+        p2.title = "Frankenstein"; p2.author = "Mary Wollstonecraft Shelley";
+        p2.ref = "https://www.gutenberg.org/files/84/84-0.txt";
+        p2.source = "gutenberg";
+        cached.add(p2);
+        ctx.getSharedPreferences("pathokbondhu", Context.MODE_PRIVATE).edit()
+                .putString("shelf_gutenberg", Shelf.serialize(cached))
+                .putString("shelf_gutenberg_next", "").commit();
+        MainActivity a = Robolectric.buildActivity(MainActivity.class)
+                .create().start().resume().visible().get();
+        ShadowLooper.idleMainLooper();
+        // deterministic offline: no live refresh in the test
+        java.lang.reflect.Field src = MainActivity.class.getDeclaredField("onlineSource");
+        src.setAccessible(true); src.set(a, "gutenberg");
+        java.lang.reflect.Field tried = MainActivity.class.getDeclaredField("shelfTried");
+        tried.setAccessible(true); tried.setBoolean(a, true);
+        a.show(MainActivity.SCREEN_ONLINE);
+        ShadowLooper.idleMainLooper();
+        View decor = a.getWindow().getDecorView();
+        assertNotNull("popular english head", findText(decor, "জনপ্রিয় ইংরেজি বই"));
+        assertNotNull("cached pride", findText(decor, "Pride and Prejudice"));
+        assertNotNull("cached frankenstein", findText(decor, "Frankenstein"));
+        assertNotNull("owned label", findText(decor, "লাইব্রেরিতে আছে"));
+        assertNotNull("download label", findText(decor, "নামাও"));
+        render(a, "/home/hatch/workspace/book-app/test-render-online-gutenberg-bn.png");
     }
 }

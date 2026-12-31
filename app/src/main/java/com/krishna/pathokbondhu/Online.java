@@ -27,6 +27,8 @@ public final class Online {
         public String author = "";
         public String ref = "";      // wikisource page title / gutenberg text url
         public String source = "";   // wikisource | gutenberg
+        public String coverUrl = ""; // real cover image, when the source has one
+        public boolean fromShelf = false; // author is real (not a search snippet)
     }
 
     public static final class Error extends Exception {
@@ -82,6 +84,11 @@ public final class Online {
             call.conn = null;
             if (conn != null) conn.disconnect();
         }
+    }
+
+    /** Fetch raw bytes (cover images), capped. */
+    public static byte[] fetchBytes(Call call, String url, long cap) throws Error {
+        return fetch(call, url, cap);
     }
 
     private static String enc(String s) {
@@ -184,6 +191,43 @@ public final class Online {
         return out;
     }
 
+    /** One page of Gutendex results + the next page URL ("" when done). */
+    public static final class Page {
+        public final List<Item> items = new ArrayList<>();
+        public String next = "";
+    }
+
+    public static Page parseGutendexPage(String json) {
+        Page page = new Page();
+        page.items.addAll(parseGutendex(json));
+        try {
+            String next = new JSONObject(json).optString("next", "");
+            page.next = next == null || "null".equals(next) ? "" : next;
+        } catch (Exception ignored) {}
+        return page;
+    }
+
+    /** Popular English books for the shelf; pageUrl "" = first page. */
+    public static Page popularGutenberg(Call call, String pageUrl) throws Error {
+        String url = pageUrl == null || pageUrl.isEmpty()
+                ? "https://gutendex.com/books/?sort=popular&languages=en"
+                : pageUrl;
+        String json = Extract.decodeText(fetch(call, url, 4L * 1024 * 1024));
+        Page page = parseGutendexPage(json);
+        if (page.items.isEmpty()) throw new Error("empty", "no results");
+        return page;
+    }
+
+    /** "Austen, Jane" -> "Jane Austen"; names without a comma stay as-is. */
+    public static String flipAuthor(String name) {
+        if (name == null) return "";
+        int comma = name.indexOf(',');
+        if (comma <= 0) return name.trim();
+        String last = name.substring(0, comma).trim();
+        String first = name.substring(comma + 1).trim();
+        return first.isEmpty() ? last : first + " " + last;
+    }
+
     public static List<Item> parseGutendex(String json) {
         List<Item> out = new ArrayList<>();
         try {
@@ -209,10 +253,11 @@ public final class Online {
                 JSONArray authors = o.optJSONArray("authors");
                 if (authors != null && authors.length() > 0) {
                     JSONObject a = authors.optJSONObject(0);
-                    if (a != null) it.author = a.optString("name", "");
+                    if (a != null) it.author = flipAuthor(a.optString("name", ""));
                 }
                 it.ref = textUrl;
                 it.source = "gutenberg";
+                it.coverUrl = formats.optString("image/jpeg", "");
                 out.add(it);
             }
         } catch (Exception ignored) {}
