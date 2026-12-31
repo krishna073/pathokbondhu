@@ -50,8 +50,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * পাঠকবন্ধু / PathokBondhu v1.10 — নাইট মোড / Night Mode (warm soft
- * night reading, moon button + warmth slider), greeting says the
+ * পাঠকবন্ধু / PathokBondhu v1.11 — নাইট মোড / Night Mode (light warm
+ * cream page, dark text, moon button + warmth slider), greeting says the
  * reader's own name (asked once on fresh install, never on upgrade),
  * popular online shelf, real covers, black-gold logo, auto-scan,
  * swipe page-turn, brightness, auto-scroll, stats, no-copy books.
@@ -2209,8 +2209,13 @@ public class MainActivity extends Activity {
             bigger.setOnClickListener(v -> changeFont(2));
             r.addView(bigger);
         }
+        // v1.11: ☀ ☾ ⚑ each get a full 48dp touch target with clear
+        // gaps — the moon used to sit so close to ⚑ that tapping it
+        // hit the bookmark instead (Krishna's phone test).
         TextView tools = tv("☀", 22, p.ink, false);
-        tools.setPadding(dp(10), dp(8), dp(10), dp(8));
+        tools.setMinWidth(dp(48));
+        tools.setMinHeight(dp(48));
+        tools.setGravity(Gravity.CENTER);
         tools.setOnClickListener(v -> {
             readerToolsOpen = !readerToolsOpen;
             if (readerToolsPanel != null)
@@ -2219,14 +2224,19 @@ public class MainActivity extends Activity {
             markActivity();
         });
         r.addView(tools);
-        // v1.10 নাইট মোড: moon toggles warm night reading (remembered)
+        // নাইট মোড: moon toggles light-warm night reading (remembered)
         TextView moon = tv("☾", 24, nightOn() ? NightMode.GOLD : p.ink, false);
-        moon.setPadding(dp(10), dp(6), dp(4), dp(8));
+        moon.setMinWidth(dp(48));
+        moon.setMinHeight(dp(48));
+        moon.setGravity(Gravity.CENTER);
         moon.setContentDescription(t("নাইট মোড", "Night Mode"));
         moon.setOnClickListener(v -> toggleNightMode());
         r.addView(moon);
         TextView bm = tv("⚑", 22, p.acc, false);
-        bm.setPadding(dp(8), dp(8), dp(6), dp(8));
+        bm.setMinWidth(dp(48));
+        bm.setMinHeight(dp(48));
+        bm.setGravity(Gravity.CENTER);
+        bm.setContentDescription(t("বুকমার্ক", "Bookmark"));
         bm.setOnClickListener(v -> addBookmark());
         r.addView(bm);
         return r;
@@ -2250,7 +2260,7 @@ public class MainActivity extends Activity {
         getWindow().setAttributes(lp);
     }
 
-    // ---- v1.10: নাইট মোড / Night Mode ----
+    // ---- নাইট মোড / Night Mode (v1.10, light-warm look v1.11) ----
     boolean nightOn() { return prefs.getBoolean("night_mode", false); }
     int nightStrength() {
         return NightMode.clampStrength(
@@ -2262,7 +2272,9 @@ public class MainActivity extends Activity {
     private Pal readerPal() {
         Pal p = pal();
         if (!nightOn()) return p;
-        float f = NightMode.factor(nightStrength());
+        // chrome goes darker than the page tint so header/panel text
+        // stays crisp against the light cream page
+        float f = Math.min(1f, NightMode.factor(nightStrength()) + 0.3f);
         return new Pal(
                 NightMode.lerpColor(p.bg, NightMode.CHROME_BG, f),
                 NightMode.lerpColor(p.card, NightMode.CHROME_CARD, f),
@@ -2274,18 +2286,16 @@ public class MainActivity extends Activity {
                 NightMode.lerpColor(p.chip, NightMode.CHROME_CARD, f));
     }
 
+    /** Text-book page at night: light cream (white -> cream by
+     *  warmth), whatever the theme; theme colour when off. */
     private int nightPageBg() {
-        return nightOn()
-                ? NightMode.lerpColor(pal().bg, NightMode.PAGE_BG,
-                        NightMode.factor(nightStrength()))
-                : pal().bg;
+        return nightOn() ? NightMode.pageBg(nightStrength()) : pal().bg;
     }
 
+    /** Text-book ink at night: dark brown (black -> brown by warmth),
+     *  never inverted; theme colour when off. */
     private int nightPageInk() {
-        return nightOn()
-                ? NightMode.lerpColor(pal().ink, NightMode.PAGE_INK,
-                        NightMode.factor(nightStrength()))
-                : pal().ink;
+        return nightOn() ? NightMode.pageInk(nightStrength()) : pal().ink;
     }
 
     /** Moon button / panel toggle: remembered across books and opens.
@@ -2310,14 +2320,14 @@ public class MainActivity extends Activity {
             else if ("pdf".equals(readerBook.type))
                 pdfImage.setColorFilter(new ColorMatrixColorFilter(
                         new ColorMatrix(NightMode.pageMatrix(strength))));
-            else // cbz: warm dim, never inverted
+            else // cbz: warm tint, never inverted
                 pdfImage.setColorFilter(new ColorMatrixColorFilter(
                         new ColorMatrix(NightMode.imageMatrix(strength))));
         }
         if (readerFrame != null)
             readerFrame.setBackgroundColor(on ? NightMode.lerpColor(
                     theme() == 0 ? 0xFF05080D : pal().bg, NightMode.CHROME_BG,
-                    NightMode.factor(strength))
+                    Math.min(1f, NightMode.factor(strength) + 0.3f))
                     : (theme() == 0 ? 0xFF05080D : pal().bg));
         for (TextView v : readerTextViews) v.setTextColor(nightPageInk());
         if (readerScroll != null)

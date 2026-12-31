@@ -1,36 +1,42 @@
 package com.krishna.pathokbondhu;
 
 /**
- * Pure logic for v1.10 নাইট মোড / Night Mode: warm, soft rendering for
- * reading at night. No Android imports, so the JVM harness can test it.
+ * Pure logic for নাইট মোড / Night Mode: gentle warm tint for reading
+ * at night. No Android imports, so the JVM harness can test it.
  *
- * Strength slider 0..100 (default 90). At strength 0 every transform is
- * the identity, so turning Night Mode off (or sliding to 0) restores
- * exactly the previous look.
+ * v1.11 look (Krishna's choice, style ক হালকা উষ্ণ): the page stays
+ * LIGHT — soft cream paper with dark brown text. Nothing is inverted
+ * anywhere. (v1.10 inverted PDF pages to dark brown; Krishna found
+ * the whole warm-dark page strange, so that look is gone.)
  *
- * Two colour matrices (Android ColorMatrix layout, 4x5, offsets 0..255):
- *  - pageMatrix: for PDF pages. A white page becomes warm dark brown
- *    and black text becomes soft cream, like the approved demo.
- *  - imageMatrix: for CBZ pages and EPUB inline images. A warm dim
- *    filter only (blue cut hardest) — pictures are softened, never
- *    inverted into negatives.
- * Text books instead swap page/text colours directly (see MainActivity),
- * interpolating the theme palette toward the night palette below.
+ * Strength slider 0..100 (default 70). At strength 0 every transform
+ * is the identity, and turning Night Mode off restores exactly the
+ * previous look.
+ *
+ * Two colour matrices (Android ColorMatrix layout, 4x5, offsets 0..255),
+ * both plain diagonal warm tints (blue cut hardest, gentle dim):
+ *  - pageMatrix: for PDF pages. White becomes light cream at full
+ *    strength; black text stays black.
+ *  - imageMatrix: for CBZ pages and EPUB inline images, a touch
+ *    stronger dim so pictures soften too. Never inverted.
+ * Text books swap page/text colours directly (see MainActivity),
+ * interpolating white/black toward the cream/brown palette below.
  */
 public final class NightMode {
     private NightMode() {}
 
-    public static final int STRENGTH_DEFAULT = 90;
+    public static final int STRENGTH_DEFAULT = 70;
 
-    // Demo colours: warm dark-brown page, soft cream text.
-    public static final int PAGE_BG = 0xFF2B2016;
-    public static final int PAGE_INK = 0xFFE8CDAF;
-    // Reader chrome at night (header/footer/panel), a touch darker.
-    public static final int CHROME_BG = 0xFF1D140C;
-    public static final int CHROME_CARD = 0xFF2E2115;
-    public static final int CHROME_INK = 0xFFF0DCC0;
-    public static final int CHROME_MUT = 0xFFB99B78;
-    public static final int CHROME_LINE = 0xFF4A3826;
+    // Demo ক colours: light cream page, dark brown text.
+    public static final int PAGE_BG = 0xFFF6E7CB;
+    public static final int PAGE_INK = 0xFF3C2D1E;
+    // Reader chrome at night (header/footer/panel): neutral warm dark
+    // framing the light page, not orange-washed.
+    public static final int CHROME_BG = 0xFF221C16;
+    public static final int CHROME_CARD = 0xFF2E2620;
+    public static final int CHROME_INK = 0xFFF3E9D7;
+    public static final int CHROME_MUT = 0xFFB8A88F;
+    public static final int CHROME_LINE = 0xFF453A2F;
     public static final int GOLD = 0xFFD4AF37;
 
     public static int clampStrength(int strength) {
@@ -42,34 +48,42 @@ public final class NightMode {
         return clampStrength(strength) / 100f;
     }
 
+    /** Text-book page colour at a strength: white -> light cream. */
+    public static int pageBg(int strength) {
+        return lerpColor(0xFFFFFFFF, PAGE_BG, factor(strength));
+    }
+
+    /** Text-book ink colour at a strength: black -> dark brown. */
+    public static int pageInk(int strength) {
+        return lerpColor(0xFF000000, PAGE_INK, factor(strength));
+    }
+
     /**
-     * PDF page matrix at the given strength. Full strength maps
-     * white (255,255,255) -> PAGE_BG and black (0,0,0) -> PAGE_INK,
-     * linearly per channel; lower strength blends toward identity.
+     * PDF page matrix at the given strength. Diagonal warm tint:
+     * full strength maps white (255,255,255) -> PAGE_BG (light cream)
+     * and leaves black (0,0,0) black, so dark text stays dark.
+     * Lower strength blends toward identity.
      */
     public static float[] pageMatrix(int strength) {
         float s = factor(strength);
         float[] m = identity();
-        int[] bg = rgb(PAGE_BG), ink = rgb(PAGE_INK);
+        int[] bg = rgb(PAGE_BG);
         for (int c = 0; c < 3; c++) {
-            // full-strength: out = ink - (ink-bg)/255 * in
-            float fullScale = -(ink[c] - bg[c]) / 255f;
-            float fullOffset = ink[c];
+            float fullScale = bg[c] / 255f;
             m[c * 5 + c] = 1f + s * (fullScale - 1f);
-            m[c * 5 + 4] = s * fullOffset;
         }
         return m;
     }
 
     /**
-     * Warm dim matrix for images (CBZ, EPUB pictures). Full strength
-     * scales R/G/B by 0.64/0.53/0.34: white becomes soft amber
-     * (163,135,87), black stays black, colours stay recognisable.
+     * Warm tint matrix for images (CBZ, EPUB pictures). Full strength
+     * scales R/G/B by 0.96/0.90/0.79: white becomes soft cream
+     * (245,230,201), black stays black, colours stay recognisable.
      */
     public static float[] imageMatrix(int strength) {
         float s = factor(strength);
         float[] m = identity();
-        float[] full = {0.64f, 0.53f, 0.34f};
+        float[] full = {0.96f, 0.90f, 0.79f};
         for (int c = 0; c < 3; c++)
             m[c * 5 + c] = 1f + s * (full[c] - 1f);
         return m;

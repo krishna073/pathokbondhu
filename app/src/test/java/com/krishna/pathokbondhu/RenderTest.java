@@ -712,14 +712,34 @@ public class RenderTest {
         // moon button beside ☀ toggles on, remembered in prefs
         TextView moon = findText(a.getWindow().getDecorView(), "☾");
         assertNotNull("moon button missing", moon);
+        // v1.11: ☀ ☾ ⚑ full 48dp touch targets, moon clear of ⚑
+        float density = a.getResources().getDisplayMetrics().density;
+        TextView sunBtn = findText(a.getWindow().getDecorView(), "☀");
+        TextView bmBtn = findText(a.getWindow().getDecorView(), "⚑");
+        assertNotNull("sun button missing", sunBtn);
+        assertNotNull("bookmark button missing", bmBtn);
+        for (TextView btn : new TextView[]{sunBtn, moon, bmBtn}) {
+            assertTrue("touch target width >=48dp: " + btn.getText()
+                            + " w=" + btn.getWidth(),
+                    btn.getWidth() >= Math.round(48 * density));
+            assertTrue("touch target height >=48dp: " + btn.getText()
+                            + " h=" + btn.getHeight(),
+                    btn.getHeight() >= Math.round(48 * density));
+        }
+        int[] moonLoc = new int[2]; moon.getLocationOnScreen(moonLoc);
+        int[] bmLoc = new int[2]; bmBtn.getLocationOnScreen(bmLoc);
+        assertTrue("moon right edge clear of bookmark left edge",
+                moonLoc[0] + moon.getWidth() <= bmLoc[0]);
+        int[] sunLoc = new int[2]; sunBtn.getLocationOnScreen(sunLoc);
+        assertTrue("sun right edge clear of moon left edge",
+                sunLoc[0] + sunBtn.getWidth() <= moonLoc[0]);
         moon.performClick();
         ShadowLooper.idleMainLooper();
         assertTrue("night pref on", prefs.getBoolean("night_mode", false));
         waitReaderText(a);
         TextView bodyOn = findText(a.getWindow().getDecorView(), "পাঠকবন্ধুতে");
-        int expectInk = NightMode.lerpColor(themeInk, NightMode.PAGE_INK,
-                NightMode.factor(NightMode.STRENGTH_DEFAULT));
-        assertEquals("night on = warm cream ink", expectInk,
+        int expectInk = NightMode.pageInk(NightMode.STRENGTH_DEFAULT);
+        assertEquals("night on = dark brown ink on light cream", expectInk,
                 bodyOn.getCurrentTextColor());
         render(a, "/home/hatch/workspace/book-app/test-render-night-on-bn.png");
 
@@ -743,7 +763,7 @@ public class RenderTest {
         ShadowLooper.idleMainLooper();
         TextView body40 = findText(a.getWindow().getDecorView(), "পাঠকবন্ধুতে");
         assertEquals("warmth 40 live ink",
-                NightMode.lerpColor(themeInk, NightMode.PAGE_INK, 0.4f),
+                NightMode.pageInk(40),
                 body40.getCurrentTextColor());
         assertEquals(40, prefs.getInt("night_strength", -1));
 

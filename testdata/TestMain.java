@@ -612,13 +612,13 @@ public class TestMain {
                 "");
 
 
-        // ---- v1.10 নাইট মোড / Night Mode ----
-        // strength clamp + default
+        // ---- নাইট মোড / Night Mode (v1.11 light-warm look) ----
+        // strength clamp + default (70: demo-like, not too orange)
         check("night strength clamp",
                 NightMode.clampStrength(-5) == 0
                         && NightMode.clampStrength(150) == 100
                         && NightMode.clampStrength(80) == 80
-                        && NightMode.STRENGTH_DEFAULT == 90, "");
+                        && NightMode.STRENGTH_DEFAULT == 70, "");
         // off / strength 0 = identity, exactly the previous look
         int[] samples = {0xFFFFFFFF, 0xFF000000, 0xFF38BDF8, 0xFF9A3412, 0x80123456};
         boolean identity = true;
@@ -626,51 +626,76 @@ public class TestMain {
             identity &= NightMode.transform(NightMode.pageMatrix(0), c) == c
                     && NightMode.transform(NightMode.imageMatrix(0), c) == c;
         check("night strength 0 identity", identity, "");
-        // PDF page full strength: white -> warm dark brown, black -> cream
+        // PDF page full strength: white -> LIGHT cream (still light,
+        // warm R>G>B), black text stays black — no inversion anywhere
         int pageWhite = NightMode.transform(NightMode.pageMatrix(100), 0xFFFFFFFF);
         int pageBlack = NightMode.transform(NightMode.pageMatrix(100), 0xFF000000);
-        check("night pdf white to warm dark",
+        check("night pdf white to light cream",
                 pageWhite == NightMode.PAGE_BG
+                        && ((pageWhite >> 16) & 0xFF) > 240
+                        && (pageWhite & 0xFF) > 190
                         && ((pageWhite >> 16) & 0xFF) > ((pageWhite >> 8) & 0xFF)
                         && ((pageWhite >> 8) & 0xFF) > (pageWhite & 0xFF),
                 Integer.toHexString(pageWhite));
-        check("night pdf black to cream",
-                pageBlack == NightMode.PAGE_INK, Integer.toHexString(pageBlack));
-        // readable contrast at default and full strength
-        double c90 = NightMode.contrast(
-                NightMode.transform(NightMode.pageMatrix(90), 0xFF000000),
-                NightMode.transform(NightMode.pageMatrix(90), 0xFFFFFFFF));
+        check("night pdf black stays dark",
+                pageBlack == 0xFF000000, Integer.toHexString(pageBlack));
+        // default strength: white already light warm cream, not orange
+        int defWhite = NightMode.transform(
+                NightMode.pageMatrix(NightMode.STRENGTH_DEFAULT), 0xFFFFFFFF);
+        check("night default light warm not orange",
+                ((defWhite >> 16) & 0xFF) >= 248
+                        && (defWhite & 0xFF) >= 215
+                        && ((defWhite >> 16) & 0xFF) - (defWhite & 0xFF) <= 35,
+                Integer.toHexString(defWhite));
+        // strong readable contrast at default and full strength
+        double cDef = NightMode.contrast(
+                NightMode.transform(NightMode.pageMatrix(
+                        NightMode.STRENGTH_DEFAULT), 0xFF000000),
+                defWhite);
         double c100 = NightMode.contrast(pageBlack, pageWhite);
-        check("night pdf contrast readable", c90 > 4.5 && c100 > 7.0,
-                "c90=" + c90 + " c100=" + c100);
-        // strength blends monotonically: page gets darker as strength rises
-        int lum0 = NightMode.transform(NightMode.pageMatrix(0), 0xFFFFFFFF) & 0xFF;
-        int lum50 = NightMode.transform(NightMode.pageMatrix(50), 0xFFFFFFFF) & 0xFF;
-        int lum100 = pageWhite & 0xFF;
-        check("night strength monotonic", lum0 > lum50 && lum50 > lum100,
-                lum0 + "/" + lum50 + "/" + lum100);
-        // images: warm dim, never inverted (black stays black, white -> amber)
+        check("night pdf contrast strong", cDef > 10.0 && c100 > 10.0,
+                "cDef=" + cDef + " c100=" + c100);
+        // warmth monotonic: blue (warmth) drops as strength rises,
+        // page stays light at every strength
+        int blue0 = NightMode.transform(NightMode.pageMatrix(0), 0xFFFFFFFF) & 0xFF;
+        int blue50 = NightMode.transform(NightMode.pageMatrix(50), 0xFFFFFFFF) & 0xFF;
+        int blue100 = pageWhite & 0xFF;
+        check("night warmth monotonic light",
+                blue0 > blue50 && blue50 > blue100 && blue100 > 190,
+                blue0 + "/" + blue50 + "/" + blue100);
+        // images: gentle warm tint, never inverted (black stays black,
+        // white -> soft cream, still light)
         int imgWhite = NightMode.transform(NightMode.imageMatrix(100), 0xFFFFFFFF);
         int imgBlack = NightMode.transform(NightMode.imageMatrix(100), 0xFF000000);
-        check("night image warm dim not inverted",
+        check("night image warm tint not inverted",
                 imgBlack == 0xFF000000
-                        && ((imgWhite >> 16) & 0xFF) == 163
-                        && ((imgWhite >> 8) & 0xFF) == 135
-                        && (imgWhite & 0xFF) == 87,
+                        && ((imgWhite >> 16) & 0xFF) == 245
+                        && ((imgWhite >> 8) & 0xFF) == 230
+                        && (imgWhite & 0xFF) == 201,
                 Integer.toHexString(imgWhite));
-        // colour lerp endpoints + midpoint (text page/ink swap)
+        // text-book colours: white->cream page, black->dark brown ink
+        check("night text page/ink endpoints",
+                NightMode.pageBg(0) == 0xFFFFFFFF
+                        && NightMode.pageBg(100) == NightMode.PAGE_BG
+                        && NightMode.pageInk(0) == 0xFF000000
+                        && NightMode.pageInk(100) == NightMode.PAGE_INK
+                        && NightMode.contrast(NightMode.pageInk(
+                                NightMode.STRENGTH_DEFAULT),
+                                NightMode.pageBg(NightMode.STRENGTH_DEFAULT)) > 10.0,
+                "");
+        // colour lerp endpoints + midpoint
         check("night lerp endpoints",
                 NightMode.lerpColor(0xFFFFFFFF, NightMode.PAGE_BG, 0f) == 0xFFFFFFFF
                         && NightMode.lerpColor(0xFFFFFFFF, NightMode.PAGE_BG, 1f)
                                 == NightMode.PAGE_BG
                         && NightMode.lerpColor(0xFF000000, NightMode.PAGE_INK, 1f)
                                 == NightMode.PAGE_INK, "");
-        // text-book night colours readable in every theme direction:
-        // cream ink on warm dark page
-        check("night text contrast",
-                NightMode.contrast(NightMode.PAGE_INK, NightMode.PAGE_BG) > 7.0
-                        && NightMode.contrast(NightMode.CHROME_INK,
-                                NightMode.CHROME_BG) > 7.0, "");
+        // chrome framing readable, not orange-washed (small R-B gap)
+        check("night chrome contrast",
+                NightMode.contrast(NightMode.CHROME_INK,
+                        NightMode.CHROME_BG) > 7.0
+                        && ((NightMode.CHROME_BG >> 16) & 0xFF)
+                                - (NightMode.CHROME_BG & 0xFF) <= 16, "");
 
         System.out.println("RESULT pass=" + pass + " fail=" + fail);
         if (fail > 0) System.exit(1);
