@@ -32,6 +32,13 @@ books, and free books online, in one place.
   পাতার লেখা খোলে (টেক্সট-লেয়ার থাকলে); স্ক্যান করা PDF হলে অ্যাপ
   জানিয়ে দেয়। Long-press to select, copy and share lines; long-press a
   PDF page for its text layer when it has one.
+- **উজ্জ্বলতা, অটো-স্ক্রল, পড়ার হিসাব / Brightness, auto-scroll,
+  reading stats** (v1.4) — পড়ার পাতায় ☀ বাটনে উজ্জ্বলতার স্লাইডার
+  (পছন্দ মনে থাকে), লেখার বইয়ে অটো-স্ক্রল (গতি কম-বেশি, ছুঁলেই থামে),
+  আর হোম/সেটিংসে আজ/সপ্তাহের পড়ার সময়, মোট পাতা ও টানা পড়ার দিন।
+  Brightness slider in the reader (remembered), auto-scroll in text
+  books (adjustable speed, touch pauses), and reading stats on Home
+  and in Settings (today / last 7 days / pages / streak, local only).
 - **খোঁজা / Search** (v1.1) — নাম বা লেখক দিয়ে লাইব্রেরিতে বই খোঁজা।
   Search the library by title or author.
 - **সব ধরনের ফরম্যাট / All common formats** — PDF, EPUB, TXT, FB2, HTML,

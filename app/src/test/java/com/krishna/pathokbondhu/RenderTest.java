@@ -24,7 +24,7 @@ import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34, qualifiers = "w412dp-h915dp-xxhdpi",
-        manifest = "/home/hatch/workspace/book-app/.build/build4/AndroidManifest.xml",
+        manifest = "/home/hatch/workspace/book-app/.build/build5/AndroidManifest.xml",
         resourceDir = "/home/hatch/workspace/book-app/app/src/main/res")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class RenderTest {
@@ -174,9 +174,11 @@ public class RenderTest {
                 a.show(MainActivity.SCREEN_SETTINGS);
                 ShadowLooper.idleMainLooper();
                 assertNotNull(findText(a.getWindow().getDecorView(), "Developed by Krishna Dhar"));
-                assertNotNull(findText(a.getWindow().getDecorView(), "1.3"));
+                assertNotNull(findText(a.getWindow().getDecorView(), "1.4"));
                 assertNotNull("autoscan toggle missing", findText(
                         a.getWindow().getDecorView(), en ? "Auto scan" : "অটো স্ক্যান"));
+                assertNotNull("stats card missing in settings", findText(
+                        a.getWindow().getDecorView(), en ? "Reading stats" : "পড়ার হিসাব"));
                 break;
             case "reader":
                 a.openBook(seeded.get(0));
@@ -209,6 +211,10 @@ public class RenderTest {
                 assertNotNull(findText(decor, "গল্পগুচ্ছ"));
                 assertNotNull("scan card missing", findText(decor,
                         en ? "Find all books" : "ফোনের সব বই"));
+                assertNotNull("stats card missing", findText(decor,
+                        en ? "Reading stats" : "পড়ার হিসাব"));
+                assertNotNull("stats streak missing", findText(decor,
+                        en ? "Reading streak" : "টানা পড়া"));
         }
         // wait for background cover generation, then re-show so covers load
         for (int i = 0; i < 60; i++) {
@@ -329,6 +335,93 @@ public class RenderTest {
         assertNotNull(body);
         assertEquals(0x8CFFD54F, body.getHighlightColor());
         System.out.println("SELECTION HIGHLIGHT OK");
+    }
+
+    @Test public void readerToolsBrightnessAutoScrollStats() throws Exception {
+        Context ctx = RuntimeEnvironment.getApplication();
+        java.util.TimeZone zone = java.util.TimeZone.getDefault();
+        String today = Stats.dayKey(System.currentTimeMillis(), zone);
+        java.util.Map<String, long[]> sm = new java.util.TreeMap<>();
+        Stats.add(sm, Stats.shiftDay(today, -1, zone), 1200, 7);
+        Stats.add(sm, today, 2700, 12);
+        ctx.getSharedPreferences("pathokbondhu", Context.MODE_PRIVATE).edit()
+                .putBoolean("lang_en", false).putInt("theme", 2)
+                .putInt("brightness_slider", 20)
+                .putString("reading_stats", Stats.serialize(sm)).commit();
+        List<Books.Book> seeded = seed(ctx);
+        // long text book for auto-scroll
+        Books.Book longBook = new Books.Book();
+        longBook.id = "long2"; longBook.title = "লম্বা বই"; longBook.author = "";
+        longBook.type = "txt"; longBook.file = "long2.txt";
+        longBook.lastOpened = System.currentTimeMillis();
+        longBook.added = longBook.lastOpened;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 400; i++)
+            sb.append("পাঠকবন্ধুতে বই পড়া সহজ, লাইন ").append(i).append("\n\n");
+        try (FileOutputStream fos = new FileOutputStream(
+                new File(Books.booksDir(ctx), longBook.file))) {
+            fos.write(sb.toString().getBytes("UTF-8"));
+        }
+        List<Books.Book> all = new ArrayList<>(seeded);
+        all.add(longBook);
+        Books.save(ctx, all);
+
+        MainActivity a = Robolectric.buildActivity(MainActivity.class)
+                .create().start().resume().visible().get();
+        ShadowLooper.idleMainLooper();
+        // stats card on home with Bengali numerals: আজ ৪৫ মিনিট, টানা ২ দিন
+        assertNotNull("stats today bn", findText(a.getWindow().getDecorView(), "৪৫ মিনিট"));
+        assertNotNull("stats streak bn", findText(a.getWindow().getDecorView(), "২ দিন"));
+        render(a, "/home/hatch/workspace/book-app/test-render-stats-bn.png");
+
+        a.openBook(longBook);
+        for (int i = 0; i < 50; i++) {
+            Thread.sleep(100); ShadowLooper.idleMainLooper();
+            if (findText(a.getWindow().getDecorView(), "পাঠকবন্ধুতে") != null) break;
+        }
+        // brightness override applied in reader (slider 20 -> ~0.216)
+        float bright = a.getWindow().getAttributes().screenBrightness;
+        System.out.println("BRIGHTNESS in reader=" + bright);
+        assertTrue("brightness override", Math.abs(bright
+                - ReaderTools.brightnessForSlider(20)) < 0.01f);
+        // open tools panel via ☀
+        TextView sun = findText(a.getWindow().getDecorView(), "☀");
+        assertNotNull("tools button missing", sun);
+        sun.performClick();
+        ShadowLooper.idleMainLooper();
+        assertNotNull("brightness slider label", findText(
+                a.getWindow().getDecorView(), "উজ্জ্বলতা"));
+        assertNotNull("seekbar missing", findByClass(
+                a.getWindow().getDecorView(), android.widget.SeekBar.class));
+        TextView startBtn = findText(a.getWindow().getDecorView(), "অটো-স্ক্রল চালু");
+        assertNotNull("auto-scroll button missing", startBtn);
+        render(a, "/home/hatch/workspace/book-app/test-render-reader-tools-bn.png");
+
+        View scroll = findByClass(a.getWindow().getDecorView(), SwipeScrollView.class);
+        android.widget.ScrollView sv = (android.widget.ScrollView) scroll;
+        assertEquals(0, sv.getScrollY());
+        startBtn.performClick();
+        ShadowLooper.idleMainLooper();
+        assertTrue("auto-scroll running", a.autoScrolling);
+        for (int i = 0; i < 80 && sv.getScrollY() == 0; i++) {
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(
+                    java.time.Duration.ofMillis(100));
+            ShadowLooper.idleMainLooper();
+            Thread.sleep(20);
+        }
+        System.out.println("AUTOSCROLL scrollY=" + sv.getScrollY());
+        assertTrue("auto-scroll advances", sv.getScrollY() > 0);
+        // touching the screen pauses it
+        long t = android.os.SystemClock.uptimeMillis();
+        scroll.dispatchTouchEvent(android.view.MotionEvent.obtain(
+                t, t, android.view.MotionEvent.ACTION_DOWN, 500f, 600f, 0));
+        ShadowLooper.idleMainLooper();
+        assertFalse("touch pauses auto-scroll", a.autoScrolling);
+        // leaving reader restores system brightness
+        a.show(MainActivity.SCREEN_HOME);
+        ShadowLooper.idleMainLooper();
+        assertEquals(-1f, a.getWindow().getAttributes().screenBrightness, 0.001f);
+        System.out.println("READER TOOLS OK");
     }
 
     @Test public void emptyLibraryRenders() throws Exception {

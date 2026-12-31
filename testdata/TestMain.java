@@ -1,6 +1,8 @@
 import com.krishna.pathokbondhu.Extract;
 import com.krishna.pathokbondhu.Scan;
 import com.krishna.pathokbondhu.PdfText;
+import com.krishna.pathokbondhu.ReaderTools;
+import com.krishna.pathokbondhu.Stats;
 import com.krishna.pathokbondhu.Swipe;
 import com.krishna.pathokbondhu.UpdateCheck;
 import java.io.File;
@@ -184,6 +186,77 @@ public class TestMain {
                 new File(dir, "sample-text.pdf"), 5) == null, "");
         check("pdf corrupt null", PdfText.extractPageText(
                 new File(dir, "sample.txt"), 0) == null, "");
+
+        // v1.4 brightness mapping
+        check("brightness dim end", Math.abs(ReaderTools.brightnessForSlider(0) - 0.02f) < 0.001, "");
+        check("brightness full end", Math.abs(ReaderTools.brightnessForSlider(100) - 1f) < 0.001, "");
+        check("brightness clamp", ReaderTools.brightnessForSlider(-5) == ReaderTools.brightnessForSlider(0)
+                && ReaderTools.brightnessForSlider(500) == ReaderTools.brightnessForSlider(100), "");
+        check("brightness roundtrip", ReaderTools.sliderForBrightness(
+                ReaderTools.brightnessForSlider(37)) == 37
+                && ReaderTools.sliderForBrightness(0f) == 0
+                && ReaderTools.sliderForBrightness(2f) == 100, "");
+
+        // v1.4 auto-scroll speed/step
+        check("autoscroll speed clamp", ReaderTools.clampSpeed(0) == 1
+                && ReaderTools.clampSpeed(99) == 10 && ReaderTools.clampSpeed(3) == 3, "");
+        check("autoscroll faster = faster", ReaderTools.dpPerSecond(10)
+                > ReaderTools.dpPerSecond(1) * 3, "");
+        double rem = 0; double totalPx = 0;
+        for (int i = 0; i < 20; i++) { // 20 ticks x 50ms = 1 second at density 3
+            double[] step = ReaderTools.autoStep(3, 50, 3f, rem);
+            totalPx += step[0]; rem = step[1];
+        }
+        double expectPx = ReaderTools.dpPerSecond(3) * 3;
+        check("autoscroll step sums to speed", Math.abs(totalPx + rem - expectPx) < 0.01,
+                totalPx + "+" + rem + " vs " + expectPx);
+        double[] slow = ReaderTools.autoStep(1, 50, 1f, 0);
+        check("autoscroll slow keeps remainder", slow[0] == 1 && slow[1] > 0 && slow[1] < 1,
+                slow[0] + "," + slow[1]);
+
+        // v1.4 reading stats
+        java.util.TimeZone dhaka = java.util.TimeZone.getTimeZone("Asia/Dhaka");
+        java.util.Calendar cal = java.util.Calendar.getInstance(dhaka);
+        cal.clear(); cal.set(2026, 11, 31, 23, 59, 0); // 31 Dec 2026 23:59 Dhaka
+        check("stats dayKey local", Stats.dayKey(cal.getTimeInMillis(), dhaka)
+                .equals("2026-12-31"), Stats.dayKey(cal.getTimeInMillis(), dhaka));
+        check("stats dayKey UTC differs", Stats.dayKey(cal.getTimeInMillis(),
+                java.util.TimeZone.getTimeZone("UTC")).equals("2026-12-31"), "");
+        cal.add(java.util.Calendar.MINUTE, 2); // crosses midnight
+        check("stats midnight boundary", Stats.dayKey(cal.getTimeInMillis(), dhaka)
+                .equals("2027-01-01"), Stats.dayKey(cal.getTimeInMillis(), dhaka));
+        check("stats shiftDay month/year", Stats.shiftDay("2026-12-31", 1, dhaka)
+                .equals("2027-01-01") && Stats.shiftDay("2027-03-01", -1, dhaka)
+                .equals("2027-02-28") && Stats.shiftDay("2028-03-01", -1, dhaka)
+                .equals("2028-02-29"), "");
+        java.util.Map<String, long[]> sm = Stats.parse("");
+        Stats.add(sm, "2026-12-29", 600, 5);
+        Stats.add(sm, "2026-12-30", 1200, 7);
+        Stats.add(sm, "2026-12-31", 2700, 12);
+        Stats.add(sm, "2026-12-31", -100, -3); // negatives ignored
+        Stats.add(sm, "2026-12-20", 9999, 99); // outside week
+        check("stats today", Stats.secondsOn(sm, "2026-12-31") == 2700, "");
+        check("stats week last 7 days", Stats.weekSeconds(sm, "2026-12-31", dhaka)
+                == 600 + 1200 + 2700, "" + Stats.weekSeconds(sm, "2026-12-31", dhaka));
+        check("stats total pages", Stats.totalPages(sm) == 5 + 7 + 12 + 99, "");
+        check("stats streak 3", Stats.streak(sm, "2026-12-31", dhaka) == 3, "");
+        check("stats streak survives unread today",
+                Stats.streak(sm, "2027-01-01", dhaka) == 3, "");
+        check("stats streak breaks after gap",
+                Stats.streak(sm, "2027-01-02", dhaka) == 0, "");
+        String stored = Stats.serialize(sm);
+        java.util.Map<String, long[]> sm2 = Stats.parse(stored + ";garbage;x:y:z");
+        check("stats serialize roundtrip", Stats.secondsOn(sm2, "2026-12-31") == 2700
+                && Stats.totalPages(sm2) == Stats.totalPages(sm), stored);
+        check("stats idle cap", Stats.tickCounts(true, 1000, false)
+                && !Stats.tickCounts(true, Stats.IDLE_CAP_MS + 1, false)
+                && Stats.tickCounts(true, Stats.IDLE_CAP_MS + 1, true)
+                && !Stats.tickCounts(false, 0, true), "");
+        check("stats screenfuls forward only",
+                Stats.screenfulsCrossed(0, 900, 1000) == 1
+                && Stats.screenfulsCrossed(900, 100, 1000) == 0
+                && Stats.screenfulsCrossed(0, 2700, 1000) == 3
+                && Stats.screenfulsCrossed(0, 500, 0) == 0, "");
 
         System.out.println("RESULT pass=" + pass + " fail=" + fail);
         if (fail > 0) System.exit(1);

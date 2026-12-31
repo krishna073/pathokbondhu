@@ -13,6 +13,7 @@ import android.widget.ScrollView;
  */
 public class SwipeScrollView extends ScrollView {
     private Swipe.Listener listener;
+    private Runnable touchDownListener;
     private float thresholdPx = 140f;
     private float downX, downY;
     private long downTime;
@@ -25,9 +26,13 @@ public class SwipeScrollView extends ScrollView {
         this.thresholdPx = thresholdPx;
     }
 
+    /** Called on every finger-down (v1.4: pauses auto-scroll, marks activity). */
+    public void setTouchDownListener(Runnable r) { this.touchDownListener = r; }
+
     @Override public boolean dispatchTouchEvent(MotionEvent ev) {
         switch (ev.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
+                if (touchDownListener != null) touchDownListener.run();
                 downX = ev.getX(); downY = ev.getY();
                 downTime = ev.getEventTime(); tracking = true;
                 break;

@@ -33,6 +33,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -46,8 +47,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * পাঠকবন্ধু / PathokBondhu v1.3 — real covers, black-gold logo, auto-scan,
- * swipe page-turn (left = next, right = previous).
+ * পাঠকবন্ধু / PathokBondhu v1.4 — real covers, black-gold logo, auto-scan,
+ * swipe page-turn, brightness slider, auto-scroll, reading stats.
  * Own PDF/EPUB/TXT + free online books (Bangla Wikisource, Gutenberg).
  * Plain Android views, no dependencies. Three themes, বাংলা | EN.
  */
@@ -100,6 +101,20 @@ public class MainActivity extends Activity {
     private TextView pdfPageLabel;
     private int pendingPageAnimDir = 0; // swipe direction awaiting new page bitmap
 
+    // v1.4 reader tools + stats state
+    private boolean readerToolsOpen = false;
+    private View readerToolsPanel;
+    private TextView brightnessLabel;
+    private TextView autoScrollBtn;
+    private TextView autoSpeedLabel;
+    boolean autoScrolling = false;
+    private double autoRemainder = 0;
+    private long autoLastTickMs = 0;
+    private boolean foreground = false;
+    private long lastActivityMs = 0;
+    private int statsMaxCountedY = 0;
+    private boolean statsBaselinePending = false;
+
     // auto-scan state (package-private for render tests)
     boolean scanning = false;
     volatile boolean scanCancel = false;
@@ -135,6 +150,10 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        foreground = true;
+        lastActivityMs = System.currentTimeMillis();
+        ui.removeCallbacks(statsTick);
+        ui.postDelayed(statsTick, 5000);
         if (awaitingScanPerm) {
             awaitingScanPerm = false;
             if (hasScanPerm()) startScan(true);
@@ -145,10 +164,14 @@ public class MainActivity extends Activity {
 
     @Override protected void onPause() {
         super.onPause();
+        foreground = false;
+        ui.removeCallbacks(statsTick);
+        stopAutoScroll();
         saveReaderProgress();
     }
 
     @Override protected void onDestroy() {
+        stopAutoScroll();
         closePdf();
         if (onlineCall != null) onlineCall.cancel();
         super.onDestroy();
@@ -252,14 +275,19 @@ public class MainActivity extends Activity {
 
     // ---------- chrome ----------
     void show(int which) {
+        if (which != SCREEN_READER) stopAutoScroll();
         screen = which;
         Pal p = pal();
         getWindow().setStatusBarColor(p.bg);
         getWindow().setNavigationBarColor(p.bg);
+        applyBrightness(which == SCREEN_READER);
         LinearLayout root = column();
         root.setBackgroundColor(p.bg);
         if (which == SCREEN_READER) {
             root.addView(readerHeader());
+            readerToolsPanel = readerToolsPanel();
+            readerToolsPanel.setVisibility(readerToolsOpen ? View.VISIBLE : View.GONE);
+            root.addView(readerToolsPanel);
             View body = readerBody();
             root.addView(body, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0));
             ((LinearLayout.LayoutParams) body.getLayoutParams()).weight = 1;
@@ -507,6 +535,7 @@ public class MainActivity extends Activity {
         }));
         content.addView(spacer(16));
         content.addView(scanCard());
+        content.addView(statsCard());
 
         List<Books.Book> recent = Books.recent(books, 10);
         // পড়া চালিয়ে যান (continue reading)
@@ -1477,6 +1506,7 @@ public class MainActivity extends Activity {
     // ---------- settings ----------
     private void buildSettings(LinearLayout content) {
         Pal p = pal();
+        content.addView(statsCard());
         LinearLayout themeCard = card();
         themeCard.addView(sectionHead(t("থিম", "Theme"), null));
         themeCard.addView(spacer(6));
@@ -1577,8 +1607,12 @@ public class MainActivity extends Activity {
 
     // ---------- reader ----------
     void openBook(Books.Book b) {
+        stopAutoScroll();
         prevScreen = screen == SCREEN_READER ? prevScreen : screen;
         readerBook = b;
+        markActivity();
+        statsBaselinePending = true;
+        statsMaxCountedY = 0;
         b.lastOpened = System.currentTimeMillis();
         Books.save(this, books);
         closePdf();
@@ -1616,6 +1650,16 @@ public class MainActivity extends Activity {
             bigger.setOnClickListener(v -> changeFont(2));
             r.addView(bigger);
         }
+        TextView tools = tv("☀", 22, p.ink, false);
+        tools.setPadding(dp(10), dp(8), dp(10), dp(8));
+        tools.setOnClickListener(v -> {
+            readerToolsOpen = !readerToolsOpen;
+            if (readerToolsPanel != null)
+                readerToolsPanel.setVisibility(
+                        readerToolsOpen ? View.VISIBLE : View.GONE);
+            markActivity();
+        });
+        r.addView(tools);
         TextView bm = tv("⚑", 22, p.acc, false);
         bm.setPadding(dp(8), dp(8), dp(6), dp(8));
         bm.setOnClickListener(v -> addBookmark());
@@ -1627,6 +1671,232 @@ public class MainActivity extends Activity {
         float next = Math.max(14f, Math.min(30f, fontSp() + delta));
         prefs.edit().putFloat("font_sp", next).apply();
         for (TextView v : readerTextViews) v.setTextSize(next);
+    }
+
+    // ---- v1.4: brightness, auto-scroll, reading stats ----
+    private void markActivity() { lastActivityMs = System.currentTimeMillis(); }
+
+    /** Window brightness only while reading; system brightness elsewhere. */
+    private void applyBrightness(boolean inReader) {
+        android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
+        int slider = prefs.getInt("brightness_slider", -1);
+        lp.screenBrightness = (inReader && slider >= 0)
+                ? ReaderTools.brightnessForSlider(slider) : -1f;
+        getWindow().setAttributes(lp);
+    }
+
+    private View readerToolsPanel() {
+        Pal p = pal();
+        LinearLayout panel = column();
+        panel.setBackground(rounded(p.card, p.line, 18));
+        panel.setPadding(dp(16), dp(12), dp(16), dp(12));
+        LinearLayout.LayoutParams pp = lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        pp.leftMargin = dp(14); pp.rightMargin = dp(14); pp.bottomMargin = dp(8);
+        panel.setLayoutParams(pp);
+
+        // brightness row (all formats)
+        LinearLayout brow = row();
+        brow.addView(tv("☀ " + t("উজ্জ্বলতা", "Brightness"), 15, p.ink, true));
+        SeekBar seek = new SeekBar(this);
+        int saved = prefs.getInt("brightness_slider", -1);
+        seek.setMax(100);
+        seek.setProgress(saved >= 0 ? saved : 80);
+        LinearLayout.LayoutParams sp = lp(0, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sp.weight = 1; sp.leftMargin = dp(8); sp.rightMargin = dp(8);
+        brow.addView(seek, sp);
+        brightnessLabel = tv(saved >= 0 ? num(saved) + "%" : t("সিস্টেম", "System"),
+                14, p.mut, true);
+        brow.addView(brightnessLabel);
+        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar s, int progress, boolean fromUser) {
+                if (!fromUser) return;
+                prefs.edit().putInt("brightness_slider", progress).apply();
+                applyBrightness(true);
+                if (brightnessLabel != null)
+                    brightnessLabel.setText(num(progress) + "%");
+                markActivity();
+            }
+            public void onStartTrackingTouch(SeekBar s) {}
+            public void onStopTrackingTouch(SeekBar s) {}
+        });
+        panel.addView(brow);
+        TextView reset = tv(t("সিস্টেমের আলোতে ফিরুন", "Use system brightness"),
+                13, p.acc, true);
+        reset.setPadding(0, dp(6), 0, dp(2));
+        reset.setOnClickListener(v -> {
+            prefs.edit().remove("brightness_slider").apply();
+            applyBrightness(true);
+            if (brightnessLabel != null)
+                brightnessLabel.setText(t("সিস্টেম", "System"));
+            markActivity();
+        });
+        panel.addView(reset);
+
+        // auto-scroll row (text books only; plain note for PDF/CBZ)
+        panel.addView(spacer(8));
+        if (readerBook != null && isTextType(readerBook.type)) {
+            LinearLayout arow = row();
+            autoScrollBtn = pillButton(autoScrolling
+                    ? t("অটো-স্ক্রল বন্ধ", "Stop auto-scroll")
+                    : t("অটো-স্ক্রল চালু", "Start auto-scroll"), autoScrolling,
+                    v -> { if (autoScrolling) stopAutoScroll(); else startAutoScroll(); });
+            arow.addView(autoScrollBtn);
+            TextView slower = tv("−", 22, p.ink, true);
+            slower.setPadding(dp(16), dp(6), dp(10), dp(6));
+            slower.setOnClickListener(v -> changeAutoSpeed(-1));
+            arow.addView(slower);
+            autoSpeedLabel = tv(t("গতি ", "Speed ")
+                    + num(ReaderTools.clampSpeed(
+                            prefs.getInt("autoscroll_speed", ReaderTools.SPEED_DEFAULT))),
+                    15, p.ink, true);
+            arow.addView(autoSpeedLabel);
+            TextView faster = tv("+", 22, p.ink, true);
+            faster.setPadding(dp(10), dp(6), dp(6), dp(6));
+            faster.setOnClickListener(v -> changeAutoSpeed(1));
+            arow.addView(faster);
+            panel.addView(arow);
+            panel.addView(tv(t("স্ক্রিনে ছুঁলেই অটো-স্ক্রল থেমে যাবে।",
+                    "Touching the screen pauses auto-scroll."), 13, p.mut, false));
+        } else {
+            autoScrollBtn = null;
+            autoSpeedLabel = null;
+            panel.addView(tv(t("অটো-স্ক্রল শুধু লেখার বইয়ে (EPUB/TXT) চলবে; "
+                            + "PDF-তে সোয়াইপেই পাতা বদলাও।",
+                    "Auto-scroll works in text books (EPUB/TXT); "
+                            + "swipe to turn PDF pages."), 13, p.mut, false));
+        }
+        return panel;
+    }
+
+    private void changeAutoSpeed(int delta) {
+        int next = ReaderTools.clampSpeed(
+                prefs.getInt("autoscroll_speed", ReaderTools.SPEED_DEFAULT) + delta);
+        prefs.edit().putInt("autoscroll_speed", next).apply();
+        if (autoSpeedLabel != null)
+            autoSpeedLabel.setText(t("গতি ", "Speed ") + num(next));
+        markActivity();
+    }
+
+    private final Runnable autoTick = new Runnable() {
+        @Override public void run() {
+            if (!autoScrolling || readerScroll == null) return;
+            long now = System.currentTimeMillis();
+            long tickMs = Math.max(1, Math.min(200, now - autoLastTickMs));
+            autoLastTickMs = now;
+            int max = Math.max(0, readerContentHeight() - readerScroll.getHeight());
+            if (readerScroll.getScrollY() >= max) {
+                stopAutoScroll();
+                saveReaderProgress();
+                return;
+            }
+            double[] step = ReaderTools.autoStep(
+                    prefs.getInt("autoscroll_speed", ReaderTools.SPEED_DEFAULT),
+                    tickMs, getResources().getDisplayMetrics().density, autoRemainder);
+            autoRemainder = step[1];
+            if (step[0] >= 1)
+                readerScroll.scrollBy(0, (int) step[0]);
+            ui.postDelayed(this, 50);
+        }
+    };
+
+    void startAutoScroll() {
+        if (readerScroll == null || readerBook == null
+                || !isTextType(readerBook.type)) return;
+        autoScrolling = true;
+        autoRemainder = 0;
+        autoLastTickMs = System.currentTimeMillis();
+        getWindow().addFlags(
+                android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (autoScrollBtn != null)
+            autoScrollBtn.setText(t("অটো-স্ক্রল বন্ধ", "Stop auto-scroll"));
+        markActivity();
+        ui.removeCallbacks(autoTick);
+        ui.postDelayed(autoTick, 50);
+    }
+
+    void stopAutoScroll() {
+        if (!autoScrolling) return;
+        autoScrolling = false;
+        ui.removeCallbacks(autoTick);
+        getWindow().clearFlags(
+                android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (autoScrollBtn != null)
+            autoScrollBtn.setText(t("অটো-স্ক্রল চালু", "Start auto-scroll"));
+        if (screen == SCREEN_READER) saveReaderProgress();
+    }
+
+    // ---- reading stats storage ----
+    private java.util.Map<String, long[]> statsMap() {
+        return Stats.parse(prefs.getString("reading_stats", ""));
+    }
+
+    private void addStats(long seconds, long pages) {
+        java.util.Map<String, long[]> map = statsMap();
+        Stats.add(map, Stats.dayKey(System.currentTimeMillis(),
+                java.util.TimeZone.getDefault()), seconds, pages);
+        prefs.edit().putString("reading_stats", Stats.serialize(map)).apply();
+    }
+
+    /** Every 5s: count reading time only while reader is foreground and
+     *  recently touched (or auto-scrolling) — overnight open book caps out. */
+    private final Runnable statsTick = new Runnable() {
+        @Override public void run() {
+            if (screen == SCREEN_READER && Stats.tickCounts(foreground,
+                    System.currentTimeMillis() - lastActivityMs, autoScrolling)) {
+                addStats(5, 0);
+            }
+            if (foreground) ui.postDelayed(this, 5000);
+        }
+    };
+
+    /** Bengali numerals in BN mode, plain digits in EN. */
+    private String num(long n) {
+        String s = String.valueOf(n);
+        if (en()) return s;
+        StringBuilder sb = new StringBuilder();
+        for (char c : s.toCharArray())
+            sb.append(c >= '0' && c <= '9' ? (char) ('০' + (c - '0')) : c);
+        return sb.toString();
+    }
+
+    private String fmtDuration(long seconds) {
+        if (seconds < 60) return num(seconds) + t(" সেকেন্ড", " sec");
+        long mins = seconds / 60;
+        if (mins < 60) return num(mins) + t(" মিনিট", " min");
+        long h = mins / 60, m = mins % 60;
+        return num(h) + t(" ঘণ্টা ", " hr ") + num(m) + t(" মিনিট", " min");
+    }
+
+    private View statsCard() {
+        Pal p = pal();
+        java.util.Map<String, long[]> map = statsMap();
+        java.util.TimeZone zone = java.util.TimeZone.getDefault();
+        String today = Stats.dayKey(System.currentTimeMillis(), zone);
+        LinearLayout c = card();
+        c.addView(sectionHead(t("পড়ার হিসাব", "Reading stats"), null));
+        c.addView(spacer(10));
+        String[][] rows = {
+            {t("আজ", "Today"), fmtDuration(Stats.secondsOn(map, today))},
+            {t("এই সপ্তাহে (শেষ ৭ দিন)", "This week (last 7 days)"),
+                fmtDuration(Stats.weekSeconds(map, today, zone))},
+            {t("পাতা পড়েছো", "Pages read"), num(Stats.totalPages(map))},
+            {t("টানা পড়া", "Reading streak"),
+                num(Stats.streak(map, today, zone)) + t(" দিন", " days")},
+        };
+        for (String[] rowData : rows) {
+            LinearLayout r = row();
+            r.setPadding(0, dp(5), 0, dp(5));
+            TextView k = tv(rowData[0], 15, p.mut, false);
+            r.addView(k, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT));
+            ((LinearLayout.LayoutParams) k.getLayoutParams()).weight = 1;
+            r.addView(tv(rowData[1], 16, p.ink, true));
+            c.addView(r);
+        }
+        c.addView(spacer(6));
+        c.addView(tv(t("হিসাব এই সংস্করণ (v1.4) থেকে শুরু হয়েছে।",
+                "Counting started with this version (v1.4)."), 12, p.mut, false));
+        return c;
     }
 
     static boolean isTextType(String type) {
@@ -1646,6 +1916,11 @@ public class MainActivity extends Activity {
         if ("pdf".equals(readerBook.type) || "cbz".equals(readerBook.type)) {
             SwipeFrameLayout frame = new SwipeFrameLayout(this);
             frame.setSwipeListener(dir -> turnPageSwipe(dir), dp(56));
+            frame.setOnTouchListener((v, ev) -> {
+                if (ev.getActionMasked() == android.view.MotionEvent.ACTION_DOWN)
+                    markActivity();
+                return false;
+            });
             frame.setOnLongClickListener(v -> { longPressPage(); return true; });
             frame.setBackgroundColor(theme() == 0 ? 0xFF05080D : p.bg);
             pdfImage = new ImageView(this);
@@ -1657,13 +1932,20 @@ public class MainActivity extends Activity {
         }
         SwipeScrollView swipeScroll = new SwipeScrollView(this);
         swipeScroll.setSwipeListener(dir -> swipeTextPage(dir), dp(64));
+        swipeScroll.setTouchDownListener(() -> {
+            markActivity();
+            stopAutoScroll(); // touching the screen pauses auto-scroll
+        });
         readerScroll = swipeScroll;
         readerScroll.setFillViewport(true);
         readerTextViews.clear();
         readerTextView = readerTextBlock(t("বই খুলছে…", "Opening book…"));
         readerContent = readerTextView;
         readerScroll.addView(readerContent);
-        readerScroll.setOnScrollChangeListener((v, x, y, ox, oy) -> updateReaderProgressLabel());
+        readerScroll.setOnScrollChangeListener((v, x, y, ox, oy) -> {
+            updateReaderProgressLabel();
+            countTextPages(y);
+        });
         loadTextBook();
         return readerScroll;
     }
@@ -1749,6 +2031,8 @@ public class MainActivity extends Activity {
                             readerScroll.addView(col);
                             readerScroll.post(() -> {
                                 readerScroll.scrollTo(0, b.scrollY);
+                                statsMaxCountedY = b.scrollY;
+                                statsBaselinePending = false;
                                 updateReaderProgressLabel();
                             });
                         });
@@ -1761,6 +2045,8 @@ public class MainActivity extends Activity {
                     readerTextView.setText(text);
                     readerScroll.post(() -> {
                         readerScroll.scrollTo(0, b.scrollY);
+                        statsMaxCountedY = b.scrollY;
+                        statsBaselinePending = false;
                         updateReaderProgressLabel();
                     });
                 });
@@ -1778,6 +2064,20 @@ public class MainActivity extends Activity {
                 });
             }
         }).start();
+    }
+
+    /** Text books: count whole screenfuls newly read (forward only). */
+    private void countTextPages(int y) {
+        if (readerScroll == null) return;
+        if (statsBaselinePending) {
+            statsBaselinePending = false;
+            statsMaxCountedY = y;
+            return;
+        }
+        int crossed = Stats.screenfulsCrossed(statsMaxCountedY, y,
+                readerScroll.getHeight());
+        if (y > statsMaxCountedY) statsMaxCountedY = y;
+        if (crossed > 0) addStats(0, crossed);
     }
 
     private void updateReaderProgressLabel() {
@@ -1888,6 +2188,8 @@ public class MainActivity extends Activity {
         int next = Swipe.clampPage(readerBook.page, delta, readerBook.pageCount);
         if (next == readerBook.page) return;
         readerBook.page = next;
+        markActivity();
+        if (delta > 0) addStats(0, 1); // pages read: forward turns only
         renderPage();
     }
 
@@ -1913,6 +2215,7 @@ public class MainActivity extends Activity {
 
     /** Text reader: swipe scrolls one screenful down (+1) or up (-1). */
     private void swipeTextPage(int dir) {
+        markActivity();
         if (readerScroll == null) return;
         int amount = (int) (readerScroll.getHeight() * 0.9f);
         if (amount <= 0) return;
