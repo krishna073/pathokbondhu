@@ -30,6 +30,7 @@ public final class Books {
         public long added = 0;
         public boolean fav = false;
         public String source = "";        // "", "wikisource", "gutenberg", "scan"
+        public boolean ref = false;       // v1.5: read originPath directly, no copy
         public String originPath = "";    // scanned/manual origin file (dedupe)
         public String originName = "";
         public long originSize = 0;
@@ -42,7 +43,7 @@ public final class Books {
             o.put("type", type); o.put("file", file); o.put("progress", progress);
             o.put("scrollY", scrollY); o.put("page", page); o.put("pageCount", pageCount);
             o.put("lastOpened", lastOpened); o.put("added", added); o.put("fav", fav);
-            o.put("source", source); o.put("originPath", originPath);
+            o.put("source", source); o.put("ref", ref); o.put("originPath", originPath);
             o.put("originName", originName); o.put("originSize", originSize);
             JSONArray bm = new JSONArray();
             for (int i = 0; i < bookmarks.size(); i++) {
@@ -64,6 +65,7 @@ public final class Books {
             b.pageCount = o.optInt("pageCount", 0);
             b.lastOpened = o.optLong("lastOpened", 0); b.added = o.optLong("added", 0);
             b.fav = o.optBoolean("fav", false); b.source = o.optString("source", "");
+            b.ref = o.optBoolean("ref", false);
             b.originPath = o.optString("originPath", "");
             b.originName = o.optString("originName", "");
             b.originSize = o.optLong("originSize", 0);
@@ -122,6 +124,151 @@ public final class Books {
                 tmp.delete();
             }
         } catch (Exception ignored) {}
+    }
+
+    // ---------- v1.5 no-copy reference books ----------
+
+    /** The file to actually read: the phone's original for reference books,
+     *  the app-private copy for online / kept-copy books. */
+    public static File resolveFile(File booksDir, Book b) {
+        if (b.ref && b.originPath != null && !b.originPath.isEmpty())
+            return new File(b.originPath);
+        return new File(booksDir, b.file == null ? "" : b.file);
+    }
+
+    public static File bookFile(Context ctx, Book b) {
+        return resolveFile(booksDir(ctx), b);
+    }
+
+    /** Reference book whose original file is gone / moved / unreadable. */
+    public static boolean isMissing(File booksDir, Book b) {
+        if (!b.ref) return false;
+        File f = resolveFile(booksDir, b);
+        return !f.isFile() || !f.canRead();
+    }
+
+    public static boolean isOnline(Book b) {
+        return "wikisource".equals(b.source) || "gutenberg".equals(b.source);
+    }
+
+    public static final class Migration {
+        public int switched = 0;       // copy -> reference this run
+        public int kept = 0;           // copies kept (sum of reasons below)
+        public int keptOnline = 0;
+        public int keptNoOrigin = 0;
+        public int keptMissing = 0;    // origin recorded but not found/readable
+        public int keptMismatch = 0;   // origin size differs from copy/record
+        public long freedBytes = 0;    // app copies deleted this run
+    }
+
+    private static String canon(File f) {
+        try { return f.getCanonicalPath(); }
+        catch (Exception e) { return f.getAbsolutePath(); }
+    }
+
+    /**
+     * Switch copy-books to reading their original file, deleting the app
+     * copy only when the original is verified present, readable and the
+     * same size as both the copy and the recorded origin size. Anything
+     * doubtful keeps its copy — a book is never lost. Online books always
+     * keep their copy (there is no original on the phone).
+     * persist runs after marking references (before any copy is deleted)
+     * and again at the end, so a crash mid-way still leaves a readable
+     * library; leftover copies of reference books are cleaned next run.
+     * Idempotent: a second run switches and frees nothing.
+     */
+    public static Migration migrateToReference(File booksDir, List<Book> books,
+                                               Runnable persist) {
+        Migration m = new Migration();
+        List<Book> toClean = new ArrayList<>();
+        for (Book b : books) {
+            File copy = (b.file == null || b.file.isEmpty())
+                    ? null : new File(booksDir, b.file);
+            boolean copyExists = copy != null && copy.isFile();
+            if (b.ref) {
+                // already reference; clean a leftover copy only if the
+                // original is verified good right now
+                if (copyExists && originVerified(b, copy)) toClean.add(b);
+                continue;
+            }
+            if (isOnline(b)) { if (copyExists) { m.kept++; m.keptOnline++; } continue; }
+            if (b.originPath == null || b.originPath.isEmpty()) {
+                if (copyExists) { m.kept++; m.keptNoOrigin++; } continue;
+            }
+            File origin = new File(b.originPath);
+            if (copyExists && canon(origin).equals(canon(copy))) {
+                if (copyExists) { m.kept++; m.keptMismatch++; } continue; // never delete the book itself
+            }
+            if (!origin.isFile() || !origin.canRead()) {
+                if (copyExists) { m.kept++; m.keptMissing++; } continue;
+            }
+            long originLen = origin.length();
+            if (originLen <= 0
+                    || (b.originSize > 0 && originLen != b.originSize)
+                    || (copyExists && originLen != copy.length())) {
+                if (copyExists) { m.kept++; m.keptMismatch++; } continue;
+            }
+            b.ref = true;
+            b.originSize = originLen;
+            if (b.originName == null || b.originName.isEmpty())
+                b.originName = origin.getName();
+            m.switched++;
+            if (copyExists) toClean.add(b);
+            else b.file = "";
+        }
+        if (persist != null) persist.run(); // library now points at originals
+        for (Book b : toClean) {
+            File copy = new File(booksDir, b.file);
+            long len = copy.isFile() ? copy.length() : 0;
+            if (!copy.exists() || copy.delete()) {
+                m.freedBytes += len;
+                b.file = "";
+            }
+            // delete failed: keep b.file so a later run retries the cleanup
+        }
+        if (persist != null) persist.run();
+        return m;
+    }
+
+    private static boolean originVerified(Book b, File copy) {
+        if (b.originPath == null || b.originPath.isEmpty()) return false;
+        File origin = new File(b.originPath);
+        if (canon(origin).equals(canon(copy))) return false;
+        if (!origin.isFile() || !origin.canRead()) return false;
+        long len = origin.length();
+        return len > 0 && (b.originSize <= 0 || len == b.originSize)
+                && len == copy.length();
+    }
+
+    /** Total bytes of files directly inside a directory (books/, covers/). */
+    public static long dirBytes(File dir) {
+        long total = 0;
+        try {
+            File[] kids = dir == null ? null : dir.listFiles();
+            if (kids != null) for (File k : kids) if (k.isFile()) total += k.length();
+        } catch (Exception ignored) {}
+        return total;
+    }
+
+    /** "৬৮৭ এমবি" / "687 MB" / "১.৫ জিবি" / "12 KB" — Bengali numerals in BN. */
+    public static String fmtSize(long bytes, boolean en) {
+        double v = Math.max(0, bytes);
+        String unit;
+        if (v < 1024) { unit = en ? " B" : " বাইট"; }
+        else if (v < 1024.0 * 1024) { v /= 1024; unit = en ? " KB" : " কেবি"; }
+        else if (v < 1024.0 * 1024 * 1024) { v /= 1024.0 * 1024; unit = en ? " MB" : " এমবি"; }
+        else { v /= 1024.0 * 1024 * 1024; unit = en ? " GB" : " জিবি"; }
+        String num = (v == Math.floor(v) || v >= 10)
+                ? String.valueOf(Math.round(v))
+                : String.format(java.util.Locale.ROOT, "%.1f", v);
+        if (!en) {
+            StringBuilder sb = new StringBuilder();
+            for (char c : num.toCharArray())
+                sb.append(c >= '0' && c <= '9' ? (char) ('০' + (c - '0'))
+                        : c == '.' ? '.' : c);
+            num = sb.toString();
+        }
+        return num + unit;
     }
 
     public static Book find(List<Book> books, String id) {

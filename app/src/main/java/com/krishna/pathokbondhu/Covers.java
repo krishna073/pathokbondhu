@@ -70,8 +70,11 @@ public final class Covers {
         if (out.exists() && out.length() > 0) return out;
         try {
             Bitmap bmp = null;
-            File bookFile = new File(Books.booksDir(ctx), b.file);
-            if ("pdf".equals(b.type)) {
+            File bookFile = Books.bookFile(ctx, b); // original for reference books
+            if (!bookFile.isFile()) bookFile = null; // missing original: generated cover
+            if (bookFile == null) {
+                bmp = null;
+            } else if ("pdf".equals(b.type)) {
                 bmp = pdfFirstPage(bookFile);
             } else {
                 byte[] raw = Extract.coverBytes(bookFile, b.type);
@@ -226,8 +229,8 @@ public final class Covers {
      */
     public static void loadInto(final Context ctx, final Books.Book b,
                                 final ImageView image, final View placeholder) {
-        if (b == null || b.id == null || b.id.isEmpty() || b.file == null || b.file.isEmpty())
-            return;
+        if (b == null || b.id == null || b.id.isEmpty())
+            return; // reference books have no app copy file name (v1.5)
         final String id = b.id;
         image.setTag(id);
         synchronized (MEM) {

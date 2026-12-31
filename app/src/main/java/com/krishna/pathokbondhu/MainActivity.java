@@ -18,6 +18,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.graphics.pdf.PdfRenderer;
+import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.text.Editable;
@@ -47,8 +48,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * পাঠকবন্ধু / PathokBondhu v1.4 — real covers, black-gold logo, auto-scan,
- * swipe page-turn, brightness slider, auto-scroll, reading stats.
+ * পাঠকবন্ধু / PathokBondhu v1.5 — real covers, black-gold logo, auto-scan,
+ * swipe page-turn, brightness, auto-scroll, stats, no-copy reference books.
  * Own PDF/EPUB/TXT + free online books (Bangla Wikisource, Gutenberg).
  * Plain Android views, no dependencies. Three themes, বাংলা | EN.
  */
@@ -118,7 +119,7 @@ public class MainActivity extends Activity {
     // auto-scan state (package-private for render tests)
     boolean scanning = false;
     volatile boolean scanCancel = false;
-    int scanFound = 0, scanAdded = 0;
+    int scanFound = 0, scanAdded = 0, scanRelinked = 0;
     String scanDoneMsg = "";
     final List<String[]> scanFoundList = new ArrayList<>(); // title,type,added|exists
     private boolean awaitingScanPerm = false;
@@ -138,9 +139,22 @@ public class MainActivity extends Activity {
         super.onCreate(saved);
         prefs = getSharedPreferences("pathokbondhu", MODE_PRIVATE);
         books = Books.load(this);
+        // v1.5: switch copy-books to reading the phone's original file and
+        // delete the duplicate app copies (verified originals only).
+        Books.Migration mig = Books.migrateToReference(
+                Books.booksDir(this), books, () -> Books.save(this, books));
+        boolean firstMig = !prefs.getBoolean("nocopy_migration_done", false);
+        if (firstMig) prefs.edit().putBoolean("nocopy_migration_done", true).apply();
         // v1.1: covers for books added before this update, generated in background
         Covers.ensureAll(this, books, null);
         show(SCREEN_HOME);
+        if (firstMig && (mig.switched > 0 || mig.kept > 0)) {
+            ui.postDelayed(() -> showMigrationDialog(mig), 600);
+        } else if (!firstMig && mig.freedBytes > 0) {
+            ui.postDelayed(() -> toast(t(
+                    "আরো " + Books.fmtSize(mig.freedBytes, false) + " জায়গা ফেরত পেয়েছো।",
+                    "Freed another " + Books.fmtSize(mig.freedBytes, true) + ".")), 600);
+        }
         checkUpdate(false);
         // auto-scan on open (only if permission already granted; never nag)
         if (prefs.getBoolean("autoscan", true) && hasScanPerm()) {
@@ -269,6 +283,53 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this)
                 .setTitle(t("দুঃখিত", "Sorry"))
                 .setMessage(t(bn, en))
+                .setPositiveButton(t("ঠিক আছে", "OK"), null)
+                .show();
+    }
+
+    /** Reference book whose original file is gone/moved/unreadable. */
+    private boolean missing(Books.Book b) {
+        return Books.isMissing(Books.booksDir(this), b);
+    }
+
+    private String missingLabel() {
+        return t("আসল ফাইল পাওয়া যাচ্ছে না", "Original file not found");
+    }
+
+    /** One-time plain report of the v1.5 no-copy migration. */
+    private void showMigrationDialog(Books.Migration m) {
+        StringBuilder msg = new StringBuilder();
+        if (m.switched > 0) {
+            msg.append(t(num(m.switched) + "টা বই এখন ফোনের আসল ফাইল থেকেই পড়া হবে, "
+                            + "অ্যাপের ভেতরের কপি মুছে গেছে।\n",
+                    m.switched + " books now read from the phone's original file; "
+                            + "the copies inside the app are deleted.\n"));
+            msg.append(t(Books.fmtSize(m.freedBytes, false) + " জায়গা ফেরত পেয়েছো।\n",
+                    "You got " + Books.fmtSize(m.freedBytes, true) + " back.\n"));
+        }
+        if (m.kept > 0) {
+            msg.append(t("\n" + num(m.kept) + "টা বইয়ের কপি অ্যাপেই রাখা হয়েছে, যাতে বই না হারায়:",
+                    "\nCopies of " + m.kept + " books were kept inside the app so nothing is lost:"));
+            if (m.keptOnline > 0) msg.append(t(
+                    "\n• অনলাইন থেকে নামানো " + num(m.keptOnline) + "টা (ফোনে আসল ফাইল নেই)",
+                    "\n• " + m.keptOnline + " downloaded online (no original on the phone)"));
+            if (m.keptMissing > 0) msg.append(t(
+                    "\n• আসল ফাইল খুঁজে পাওয়া যায়নি " + num(m.keptMissing) + "টা",
+                    "\n• original file not found for " + m.keptMissing));
+            if (m.keptMismatch > 0) msg.append(t(
+                    "\n• আসল ফাইলের সাইজ মেলেনি " + num(m.keptMismatch) + "টা",
+                    "\n• original file size did not match for " + m.keptMismatch));
+            if (m.keptNoOrigin > 0) msg.append(t(
+                    "\n• আসল ফাইল কোথায় জানা নেই " + num(m.keptNoOrigin) + "টা",
+                    "\n• original location unknown for " + m.keptNoOrigin));
+            msg.append("\n");
+        }
+        msg.append(t("\nমনে রেখো: এখন ফোন থেকে আসল ফাইলটা মুছে ফেললে সেই বই অ্যাপে খুলবে না।",
+                "\nRemember: deleting a book's original file from the phone "
+                        + "will now make that book unopenable in the app."));
+        new AlertDialog.Builder(this)
+                .setTitle(t("জায়গা ফেরত পেয়েছো", "Space freed"))
+                .setMessage(msg.toString())
                 .setPositiveButton(t("ঠিক আছে", "OK"), null)
                 .show();
     }
@@ -489,10 +550,11 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams np = lp(dp(coverWDp), ViewGroup.LayoutParams.WRAP_CONTENT);
         np.topMargin = dp(8);
         item.addView(name, np);
-        String sub = (b.author.isEmpty() ? "" : b.author + " · ")
+        String sub = missing(b) ? missingLabel()
+                : (b.author.isEmpty() ? "" : b.author + " · ")
                 + b.type.toUpperCase()
                 + (b.progress > 0 ? " · " + Math.round(b.progress * 100) + "%" : "");
-        TextView au = tv(sub, 12, p.mut, false);
+        TextView au = tv(sub, 12, missing(b) ? 0xFFDC2626 : p.mut, missing(b));
         au.setMaxLines(1);
         au.setEllipsize(TextUtils.TruncateAt.END);
         item.addView(au, lp(dp(coverWDp), ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -884,13 +946,23 @@ public class MainActivity extends Activity {
         scanCancel = false;
         scanFound = 0;
         scanAdded = 0;
+        scanRelinked = 0;
         scanDoneMsg = "";
         scanFoundList.clear();
         if (manual && (screen == SCREEN_HOME || screen == SCREEN_LIBRARY)) show(screen);
         new Thread(() -> {
             try { runScan(); } catch (Exception ignored) {}
             scanning = false;
+            // copies whose original the scan just located can now be freed
+            Books.Migration mig = Books.migrateToReference(
+                    Books.booksDir(this), books, () -> Books.save(this, books));
             ui.post(() -> {
+                if (mig.freedBytes > 0) toast(t(
+                        Books.fmtSize(mig.freedBytes, false) + " জায়গা ফেরত পেয়েছো।",
+                        "Freed " + Books.fmtSize(mig.freedBytes, true) + "."));
+                if (scanRelinked > 0) toast(t(
+                        "হারানো " + num(scanRelinked) + "টা বই আবার পাওয়া গেছে।",
+                        scanRelinked + " missing books found again."));
                 if (scanAdded > 0) {
                     scanDoneMsg = t("নতুন " + scanAdded + "টা বই যোগ হয়েছে।",
                             scanAdded + " new books added.");
@@ -927,7 +999,7 @@ public class MainActivity extends Activity {
             for (Books.Book b : books) {
                 if (!b.originPath.isEmpty()) byPath.put(b.originPath, b);
                 long size = b.originSize > 0 ? b.originSize
-                        : new File(Books.booksDir(this), b.file).length();
+                        : Books.bookFile(this, b).length();
                 String nm = !b.originName.isEmpty() ? b.originName
                         : b.title + "." + b.type;
                 if (size > 0) byKey.put(Scan.dedupeKey(nm, size), b);
@@ -948,6 +1020,15 @@ public class MainActivity extends Activity {
                         dup.originName = file.getName();
                         dup.originSize = file.length();
                         byPath.put(path, dup);
+                        synchronized (books) { Books.save(this, books); }
+                    } else if (dup.ref && !dup.originPath.equals(path)
+                            && missing(dup)) {
+                        // original moved: same name+size found elsewhere, relink
+                        dup.originPath = path;
+                        dup.originName = file.getName();
+                        dup.originSize = file.length();
+                        byPath.put(path, dup);
+                        scanRelinked++;
                         synchronized (books) { Books.save(this, books); }
                     }
                     addFoundRow(dup.title, dup.type, "exists");
@@ -985,21 +1066,15 @@ public class MainActivity extends Activity {
         Books.Book b = new Books.Book();
         b.id = Books.newId();
         b.type = ext;
-        b.file = b.id + "." + ext;
+        b.file = ""; // v1.5: reference the original, never copy it
+        b.ref = true;
         b.added = System.currentTimeMillis();
         b.source = "scan";
         b.originPath = file.getAbsolutePath();
         b.originName = file.getName();
         b.originSize = file.length();
-        File dest = new File(Books.booksDir(this), b.file);
-        try (InputStream in = new java.io.FileInputStream(file);
-             OutputStream out = new FileOutputStream(dest)) {
-            byte[] buf = new byte[32768];
-            int n;
-            while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
-        }
         b.title = file.getName().replaceAll("(?i)\\.[a-z0-9]+$", "");
-        Extract.Meta meta = Extract.metaFor(dest, ext);
+        Extract.Meta meta = Extract.metaFor(file, ext);
         if (!meta.title.isEmpty()) b.title = meta.title;
         b.author = meta.author;
         return b;
@@ -1017,8 +1092,9 @@ public class MainActivity extends Activity {
         title.setMaxLines(2);
         title.setEllipsize(TextUtils.TruncateAt.END);
         mid.addView(title);
-        String sub = (b.author.isEmpty() ? "" : b.author + " · ") + b.type.toUpperCase();
-        TextView au = tv(sub, 13, p.mut, false);
+        String sub = missing(b) ? missingLabel()
+                : (b.author.isEmpty() ? "" : b.author + " · ") + b.type.toUpperCase();
+        TextView au = tv(sub, 13, missing(b) ? 0xFFDC2626 : p.mut, missing(b));
         au.setMaxLines(1);
         au.setEllipsize(TextUtils.TruncateAt.END);
         mid.addView(au);
@@ -1062,11 +1138,18 @@ public class MainActivity extends Activity {
     private void confirmDelete(Books.Book b) {
         new AlertDialog.Builder(this)
                 .setTitle(t("বই মুছবে?", "Delete book?"))
-                .setMessage(t("“" + b.title + "” মুছে যাবে। আবার যোগ করা যাবে।",
-                        "“" + b.title + "” will be deleted. You can add it again."))
+                .setMessage(b.ref
+                        ? t("“" + b.title + "” লাইব্রেরি থেকে মুছে যাবে। "
+                                + "ফোনের আসল ফাইলটা থাকবে, মুছবে না।",
+                            "“" + b.title + "” will be removed from the library. "
+                                + "The original file on your phone stays.")
+                        : t("“" + b.title + "” মুছে যাবে। আবার যোগ করা যাবে।",
+                            "“" + b.title + "” will be deleted. You can add it again."))
                 .setNegativeButton(t("না", "No"), null)
                 .setPositiveButton(t("হ্যাঁ, মোছো", "Yes, delete"), (d, w) -> {
-                    new File(Books.booksDir(this), b.file).delete();
+                    // only the app copy is ever deleted, never the original
+                    if (!b.ref && b.file != null && !b.file.isEmpty())
+                        new File(Books.booksDir(this), b.file).delete();
                     Covers.deleteCover(this, b);
                     if (!b.originPath.isEmpty()) {
                         java.util.Set<String> ig = new java.util.HashSet<>(
@@ -1188,6 +1271,73 @@ public class MainActivity extends Activity {
         return "book";
     }
 
+    private void clearIgnored(String name) {
+        if (name == null) return;
+        java.util.Set<String> ig = new java.util.HashSet<>(
+                prefs.getStringSet("scan_ignored", new java.util.HashSet<>()));
+        ig.removeIf(path -> new File(path).getName().equalsIgnoreCase(name));
+        prefs.edit().putStringSet("scan_ignored", ig).apply();
+    }
+
+    private long querySize(Uri uri) {
+        try (Cursor c = getContentResolver().query(uri, null, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(OpenableColumns.SIZE);
+                if (idx >= 0 && !c.isNull(idx)) return c.getLong(idx);
+            }
+        } catch (Exception ignored) {}
+        return -1;
+    }
+
+    /**
+     * v1.5: real on-phone path behind a picker Uri, only when it can be
+     * established safely (file exists, readable, name and size agree).
+     * Null means: fall back to copying into the app as before.
+     */
+    private File realPathFor(Uri uri, String name, long size) {
+        try {
+            String path = null;
+            if ("file".equals(uri.getScheme())) {
+                path = uri.getPath();
+            } else if ("com.android.externalstorage.documents".equals(uri.getAuthority())) {
+                String docId = DocumentsContract.getDocumentId(uri);
+                if (docId != null && docId.startsWith("primary:")) {
+                    path = Environment.getExternalStorageDirectory().getAbsolutePath()
+                            + "/" + docId.substring("primary:".length());
+                } else if (docId != null && docId.startsWith("raw:")) {
+                    path = docId.substring("raw:".length());
+                } else if (docId != null && docId.contains(":")) {
+                    int colon = docId.indexOf(':');
+                    path = "/storage/" + docId.substring(0, colon)
+                            + "/" + docId.substring(colon + 1);
+                }
+            } else {
+                // some providers still expose a plain _data path
+                try (Cursor c = getContentResolver().query(
+                        uri, new String[]{"_data"}, null, null, null)) {
+                    if (c != null && c.moveToFirst() && !c.isNull(0))
+                        path = c.getString(0);
+                } catch (Exception ignored) {}
+                if (path == null && "com.android.providers.downloads.documents"
+                        .equals(uri.getAuthority())) {
+                    String docId = DocumentsContract.getDocumentId(uri);
+                    if (docId != null && docId.startsWith("raw:"))
+                        path = docId.substring("raw:".length());
+                }
+            }
+            if (path == null || path.isEmpty()) return null;
+            File f = new File(path);
+            if (!f.isFile() || !f.canRead()) return null;
+            if (name != null && !name.isEmpty()
+                    && !f.getName().equalsIgnoreCase(name)) return null;
+            if (size > 0 && f.length() != size) return null;
+            if (f.length() <= 0 || f.length() > 300L * 1024 * 1024) return null;
+            return f;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     private Books.Book importBook(Uri uri, String name, String mime) throws Exception {
         String ext = "";
         String low = name == null ? "" : name.toLowerCase();
@@ -1208,8 +1358,26 @@ public class MainActivity extends Activity {
         Books.Book b = new Books.Book();
         b.id = Books.newId();
         b.type = ext;
-        b.file = b.id + "." + ext;
         b.added = System.currentTimeMillis();
+        String base = name == null ? "book"
+                : name.replaceAll("(?i)\\.[a-z0-9]+$", "");
+        // v1.5: reference the original when its real path is certain;
+        // otherwise keep the old safe copy (e.g. Drive/Telegram picker).
+        File real = realPathFor(uri, name, querySize(uri));
+        if (real != null) {
+            b.file = "";
+            b.ref = true;
+            b.originPath = real.getAbsolutePath();
+            b.originName = real.getName();
+            b.originSize = real.length();
+            clearIgnored(name);
+            b.title = base;
+            Extract.Meta meta = Extract.metaFor(real, ext);
+            if (!meta.title.isEmpty()) b.title = meta.title;
+            b.author = meta.author;
+            return b;
+        }
+        b.file = b.id + "." + ext;
         File dest = new File(Books.booksDir(this), b.file);
         try (InputStream in = getContentResolver().openInputStream(uri);
              OutputStream out = new FileOutputStream(dest)) {
@@ -1224,14 +1392,7 @@ public class MainActivity extends Activity {
         }
         b.originName = name == null ? "" : name;
         b.originSize = dest.length();
-        if (name != null) {
-            java.util.Set<String> ig = new java.util.HashSet<>(
-                    prefs.getStringSet("scan_ignored", new java.util.HashSet<>()));
-            ig.removeIf(path -> new File(path).getName().equalsIgnoreCase(name));
-            prefs.edit().putStringSet("scan_ignored", ig).apply();
-        }
-        String base = name == null ? "book"
-                : name.replaceAll("(?i)\\.[a-z0-9]+$", "");
+        clearIgnored(name);
         b.title = base;
         Extract.Meta meta = Extract.metaFor(dest, ext);
         if (!meta.title.isEmpty()) b.title = meta.title;
@@ -1580,6 +1741,36 @@ public class MainActivity extends Activity {
                 v -> startScan(true)));
         content.addView(scanSet);
 
+        LinearLayout storageCard = card();
+        storageCard.addView(sectionHead(t("জায়গা", "Storage"), null));
+        storageCard.addView(spacer(8));
+        long appBytes = Books.dirBytes(Books.booksDir(this))
+                + Books.dirBytes(Covers.coversDir(this));
+        int refCount = 0, missingCount = 0;
+        for (Books.Book b : books) {
+            if (b.ref) refCount++;
+            if (missing(b)) missingCount++;
+        }
+        storageCard.addView(tv(t("অ্যাপের ভেতরে বইয়ের জন্য জায়গা: "
+                        + Books.fmtSize(appBytes, false),
+                "Space used by books inside the app: "
+                        + Books.fmtSize(appBytes, true)), 15, p.ink, true));
+        storageCard.addView(spacer(6));
+        storageCard.addView(tv(t(num(refCount) + "টা বই ফোনের আসল ফাইল থেকেই পড়া হয়, "
+                        + "কপি রাখা হয় না। আসল ফাইল মুছে ফেললে সেই বই খুলবে না।",
+                refCount + " books read from the phone's original file, with no copy. "
+                        + "Deleting an original makes that book unopenable."),
+                13, p.mut, false));
+        if (missingCount > 0) {
+            storageCard.addView(spacer(6));
+            storageCard.addView(tv(t(num(missingCount)
+                            + "টা বইয়ের আসল ফাইল পাওয়া যাচ্ছে না। ফাইল ফিরিয়ে এনে স্ক্যান করুন।",
+                    missingCount + " books' original files are missing. "
+                            + "Bring them back and scan again."),
+                    13, 0xFFDC2626, true));
+        }
+        content.addView(storageCard);
+
         LinearLayout updateCard = card();
         updateCard.addView(sectionHead(t("আপডেট", "Update"), null));
         updateCard.addView(spacer(8));
@@ -1607,6 +1798,24 @@ public class MainActivity extends Activity {
 
     // ---------- reader ----------
     void openBook(Books.Book b) {
+        if (missing(b)) {
+            // progress/bookmarks stay; offer a rescan to relink the file
+            new AlertDialog.Builder(this)
+                    .setTitle(t("আসল ফাইল পাওয়া যাচ্ছে না", "Original file not found"))
+                    .setMessage(t("“" + b.title + "”-এর আসল ফাইলটা ফোনে পাওয়া যাচ্ছে না। "
+                                    + "ফাইলটা মুছে গেছে, অন্য জায়গায় সরে গেছে, বা অনুমতি বন্ধ আছে। "
+                                    + "পড়ার অগ্রগতি আর বুকমার্ক ঠিক আছে। ফাইলটা ফিরিয়ে এনে "
+                                    + "আবার স্ক্যান করলে বইটা আবার খুলবে।",
+                            "The original file for “" + b.title + "” can't be found on the phone. "
+                                    + "It may have been deleted, moved, or permission is off. "
+                                    + "Your progress and bookmarks are safe. Bring the file back "
+                                    + "and scan again to reopen it."))
+                    .setNegativeButton(t("বন্ধ", "Close"), null)
+                    .setPositiveButton(t("আবার স্ক্যান করুন", "Scan again"),
+                            (d, w) -> startScan(true))
+                    .show();
+            return;
+        }
         stopAutoScroll();
         prevScreen = screen == SCREEN_READER ? prevScreen : screen;
         readerBook = b;
@@ -1991,7 +2200,7 @@ public class MainActivity extends Activity {
 
     private void loadTextBook() {
         final Books.Book b = readerBook;
-        final File file = new File(Books.booksDir(this), b.file);
+        final File file = Books.bookFile(this, b); // original for reference books
         new Thread(() -> {
             try {
                 if ("epub".equals(b.type)) {
@@ -2108,7 +2317,7 @@ public class MainActivity extends Activity {
     private List<String> cbzPages;
     private void loadPageBook() {
         final Books.Book b = readerBook;
-        final File file = new File(Books.booksDir(this), b.file);
+        final File file = Books.bookFile(this, b); // original for reference books
         new Thread(() -> {
             try {
                 if ("pdf".equals(b.type)) {
@@ -2156,7 +2365,7 @@ public class MainActivity extends Activity {
                     }
                 } else {
                     byte[] bytes = Extract.cbzPageBytes(
-                            new File(Books.booksDir(this), b.file), cbzPages.get(b.page));
+                            Books.bookFile(this, b), cbzPages.get(b.page));
                     bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
                     if (bmp == null) throw new Exception("bad image");
                 }
@@ -2301,7 +2510,7 @@ public class MainActivity extends Activity {
         toast(t("পাতার লেখা খুঁজছি…", "Looking for page text…"));
         new Thread(() -> {
             String text = PdfText.extractPageText(
-                    new File(Books.booksDir(this), b.file), page);
+                    Books.bookFile(this, b), page);
             ui.post(() -> {
                 if (readerBook != b) return;
                 if (text == null) {

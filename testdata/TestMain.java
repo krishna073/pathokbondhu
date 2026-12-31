@@ -1,3 +1,4 @@
+import com.krishna.pathokbondhu.Books;
 import com.krishna.pathokbondhu.Extract;
 import com.krishna.pathokbondhu.Scan;
 import com.krishna.pathokbondhu.PdfText;
@@ -28,6 +29,26 @@ public class TestMain {
             if (kids != null) for (File k : kids) deleteTree(k);
         }
         f.delete();
+    }
+
+    static void copyFile(File src, File dest) throws Exception {
+        dest.getParentFile().mkdirs();
+        try (java.io.InputStream in = new java.io.FileInputStream(src);
+             java.io.FileOutputStream o = new java.io.FileOutputStream(dest)) {
+            byte[] buf = new byte[8192]; int n;
+            while ((n = in.read(buf)) != -1) o.write(buf, 0, n);
+        }
+    }
+    static Books.Book mkBook(String id, String type, String file, String source,
+                             File origin, long originSize) {
+        Books.Book b = new Books.Book();
+        b.id = id; b.title = id; b.type = type; b.file = file; b.source = source;
+        if (origin != null) {
+            b.originPath = origin.getAbsolutePath();
+            b.originName = origin.getName();
+            b.originSize = originSize;
+        }
+        return b;
     }
     public static void main(String[] args) throws Exception {
         File dir = new File(args[0]);
@@ -257,6 +278,141 @@ public class TestMain {
                 && Stats.screenfulsCrossed(900, 100, 1000) == 0
                 && Stats.screenfulsCrossed(0, 2700, 1000) == 3
                 && Stats.screenfulsCrossed(0, 500, 0) == 0, "");
+
+
+        // ---- v1.5 no-copy migration matrix ----
+        File nc = new File(dir, "nocopy");
+        deleteTree(nc);
+        File ncBooks = new File(nc, "app/books"); ncBooks.mkdirs();
+        File ncPhone = new File(nc, "phone/Download"); ncPhone.mkdirs();
+        // ok: epub + pdf, copy and origin identical
+        File okEpubOrigin = new File(ncPhone, "golpo.epub");
+        copyFile(new File(dir, "sample.epub"), okEpubOrigin);
+        copyFile(okEpubOrigin, new File(ncBooks, "ok1.epub"));
+        Books.Book ok1 = mkBook("ok1", "epub", "ok1.epub", "scan",
+                okEpubOrigin, okEpubOrigin.length());
+        ok1.progress = 0.42; ok1.scrollY = 777; ok1.fav = true;
+        ok1.bookmarks.add(new int[]{777}); ok1.bookmarkLabels.add("42%");
+        File okPdfOrigin = new File(ncPhone, "thangliana.pdf");
+        copyFile(new File(dir, "sample-text.pdf"), okPdfOrigin);
+        copyFile(okPdfOrigin, new File(ncBooks, "ok2.pdf"));
+        Books.Book ok2 = mkBook("ok2", "pdf", "ok2.pdf", "scan",
+                okPdfOrigin, okPdfOrigin.length());
+        ok2.page = 0; ok2.progress = 0.5;
+        // kept: origin missing
+        writeSized(new File(ncBooks, "miss.epub"), 5000);
+        Books.Book miss = mkBook("miss", "epub", "miss.epub", "scan",
+                new File(ncPhone, "gone.epub"), 5000);
+        // kept: origin size differs from copy
+        writeSized(new File(ncBooks, "mis1.epub"), 5000);
+        File mis1Origin = new File(ncPhone, "mis1.epub"); writeSized(mis1Origin, 6000);
+        Books.Book mis1 = mkBook("mis1", "epub", "mis1.epub", "scan", mis1Origin, 6000);
+        // kept: recorded origin size differs (copy == origin now)
+        writeSized(new File(ncBooks, "mis2.epub"), 5000);
+        File mis2Origin = new File(ncPhone, "mis2.epub"); writeSized(mis2Origin, 5000);
+        Books.Book mis2 = mkBook("mis2", "epub", "mis2.epub", "scan", mis2Origin, 9999);
+        // kept: online book even though a matching file exists
+        writeSized(new File(ncBooks, "onl.epub"), 5000);
+        File onlOrigin = new File(ncPhone, "onl.epub"); writeSized(onlOrigin, 5000);
+        Books.Book onl = mkBook("onl", "epub", "onl.epub", "wikisource", onlOrigin, 5000);
+        // kept: manual book, no origin recorded
+        writeSized(new File(ncBooks, "man.epub"), 5000);
+        Books.Book man = mkBook("man", "epub", "man.epub", "", null, 0);
+        // kept: origin path IS the copy (guard: never delete the book itself)
+        writeSized(new File(ncBooks, "guard.epub"), 5000);
+        Books.Book guard = mkBook("guard", "epub", "guard.epub", "scan",
+                new File(ncBooks, "guard.epub"), 5000);
+        // switch: copy already gone, origin verified by recorded size
+        File nocopyOrigin = new File(ncPhone, "nocopy.txt"); writeSized(nocopyOrigin, 4000);
+        Books.Book nocopy = mkBook("nocopy", "txt", "nocopy.txt", "scan",
+                nocopyOrigin, 4000);
+
+        java.util.List<Books.Book> lib = new java.util.ArrayList<>(
+                java.util.Arrays.asList(ok1, ok2, miss, mis1, mis2, onl, man, guard, nocopy));
+        long beforeBytes = Books.dirBytes(ncBooks);
+        final int[] persistCalls = {0};
+        final boolean[] copyAliveAtFirstPersist = {false};
+        Books.Migration mig = Books.migrateToReference(ncBooks, lib, () -> {
+            persistCalls[0]++;
+            if (persistCalls[0] == 1)
+                copyAliveAtFirstPersist[0] = new File(ncBooks, "ok1.epub").exists();
+        });
+        long expectFreed = okEpubOrigin.length() + okPdfOrigin.length();
+        check("mig switched ok+nocopy", mig.switched == 3, "switched=" + mig.switched);
+        check("mig kept matrix", mig.kept == 6 && mig.keptMissing == 1
+                && mig.keptMismatch == 3 && mig.keptOnline == 1
+                && mig.keptNoOrigin == 1,
+                mig.kept + "/" + mig.keptMissing + "/" + mig.keptMismatch
+                        + "/" + mig.keptOnline + "/" + mig.keptNoOrigin);
+        check("mig freed bytes exact", mig.freedBytes == expectFreed,
+                mig.freedBytes + " vs " + expectFreed);
+        check("mig app storage drops by freed",
+                Books.dirBytes(ncBooks) == beforeBytes - expectFreed,
+                Books.dirBytes(ncBooks) + " vs " + (beforeBytes - expectFreed));
+        check("mig persist before delete", persistCalls[0] >= 2
+                && copyAliveAtFirstPersist[0], "calls=" + persistCalls[0]);
+        check("mig ok books now reference", ok1.ref && ok2.ref && nocopy.ref
+                && ok1.file.isEmpty() && !new File(ncBooks, "ok1.epub").exists()
+                && !new File(ncBooks, "ok2.pdf").exists(), "");
+        check("mig kept copies untouched", !miss.ref && !mis1.ref && !onl.ref
+                && !man.ref && !guard.ref
+                && new File(ncBooks, "miss.epub").exists()
+                && new File(ncBooks, "onl.epub").exists()
+                && new File(ncBooks, "guard.epub").exists(), "");
+        check("mig progress/bookmark/fav preserved", ok1.progress == 0.42
+                && ok1.scrollY == 777 && ok1.fav && ok1.bookmarks.size() == 1
+                && ok2.progress == 0.5, "");
+        check("mig resolve reads original epub",
+                Books.resolveFile(ncBooks, ok1).getCanonicalFile().equals(okEpubOrigin.getCanonicalFile())
+                && Extract.bookText(Books.resolveFile(ncBooks, ok1), "epub").contains(bn), "");
+        String refPdfText = PdfText.extractPageText(Books.resolveFile(ncBooks, ok2), 0);
+        check("mig resolve reads original pdf text", refPdfText != null
+                && refPdfText.contains("PathokBondhu sample PDF page"),
+                String.valueOf(refPdfText));
+        // idempotent second run
+        Books.Migration mig2 = Books.migrateToReference(ncBooks, lib, null);
+        check("mig idempotent", mig2.switched == 0 && mig2.freedBytes == 0
+                && mig2.kept == 6, mig2.switched + "/" + mig2.freedBytes + "/" + mig2.kept);
+        // missing original later: state only, book + progress stay
+        check("missing false while origin present", !Books.isMissing(ncBooks, ok2), "");
+        okPdfOrigin.delete();
+        check("missing true after origin deleted", Books.isMissing(ncBooks, ok2)
+                && ok2.progress == 0.5 && lib.contains(ok2), "");
+        copyFile(new File(dir, "sample-text.pdf"), okPdfOrigin);
+        check("missing clears when file returns", !Books.isMissing(ncBooks, ok2), "");
+        // leftover copy of a reference book cleaned on a later run
+        copyFile(okEpubOrigin, new File(ncBooks, "ok1.epub"));
+        ok1.file = "ok1.epub";
+        Books.Migration mig3 = Books.migrateToReference(ncBooks, lib, null);
+        check("mig leftover copy cleaned", mig3.switched == 0
+                && mig3.freedBytes == okEpubOrigin.length()
+                && !new File(ncBooks, "ok1.epub").exists() && ok1.file.isEmpty(),
+                mig3.freedBytes + "");
+        // 687MB-like library at small scale: 7 x 100KB copies -> ~0 app bytes
+        File big = new File(dir, "nocopy-big");
+        deleteTree(big);
+        File bigBooks = new File(big, "app/books"); bigBooks.mkdirs();
+        File bigPhone = new File(big, "phone"); bigPhone.mkdirs();
+        java.util.List<Books.Book> bigLib = new java.util.ArrayList<>();
+        for (int i = 0; i < 7; i++) {
+            File origin = new File(bigPhone, "book" + i + ".pdf");
+            writeSized(origin, 100 * 1024);
+            copyFile(origin, new File(bigBooks, "b" + i + ".pdf"));
+            bigLib.add(mkBook("b" + i, "pdf", "b" + i + ".pdf", "scan",
+                    origin, origin.length()));
+        }
+        long bigBefore = Books.dirBytes(bigBooks);
+        Books.Migration bigMig = Books.migrateToReference(bigBooks, bigLib, null);
+        check("mig 687-like storage reclaimed", bigBefore == 700L * 1024
+                && bigMig.switched == 7 && bigMig.freedBytes == bigBefore
+                && Books.dirBytes(bigBooks) == 0,
+                bigBefore + " freed=" + bigMig.freedBytes
+                + " left=" + Books.dirBytes(bigBooks));
+        check("fmtSize bn/en", Books.fmtSize(687L * 1024 * 1024, false).equals("৬৮৭ এমবি")
+                && Books.fmtSize(687L * 1024 * 1024, true).equals("687 MB")
+                && Books.fmtSize(1536L * 1024 * 1024, true).equals("1.5 GB")
+                && Books.fmtSize(12 * 1024, false).equals("১২ কেবি"),
+                Books.fmtSize(687L * 1024 * 1024, false));
 
         System.out.println("RESULT pass=" + pass + " fail=" + fail);
         if (fail > 0) System.exit(1);

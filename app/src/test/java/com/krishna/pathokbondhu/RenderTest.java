@@ -24,7 +24,7 @@ import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34, qualifiers = "w412dp-h915dp-xxhdpi",
-        manifest = "/home/hatch/workspace/book-app/.build/build5/AndroidManifest.xml",
+        manifest = "/home/hatch/workspace/book-app/.build/build6/AndroidManifest.xml",
         resourceDir = "/home/hatch/workspace/book-app/app/src/main/res")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class RenderTest {
@@ -50,6 +50,8 @@ public class RenderTest {
     }
 
     static List<Books.Book> seed(Context ctx) throws Exception {
+        ctx.getSharedPreferences("pathokbondhu", Context.MODE_PRIVATE).edit()
+                .putBoolean("nocopy_migration_done", true).commit();
         long now = System.currentTimeMillis();
         List<Books.Book> list = new ArrayList<>();
         list.add(seedBook(ctx, "s1", "গল্পগুচ্ছ", "রবীন্দ্রনাথ ঠাকুর", "epub",
@@ -133,6 +135,21 @@ public class RenderTest {
         assertTrue("screen looks blank: " + outPath, colors.size() > 8);
     }
 
+    static void renderView(View decor, String outPath) throws Exception {
+        ShadowLooper.idleMainLooper();
+        int w = 412 * 3, h = 915 * 3;
+        decor.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY));
+        decor.layout(0, 0, w, h);
+        ShadowLooper.idleMainLooper();
+        Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        decor.draw(new Canvas(bmp));
+        try (FileOutputStream fos = new FileOutputStream(new File(outPath))) {
+            bmp.compress(Bitmap.CompressFormat.PNG, 100, fos);
+        }
+        System.out.println("RENDER-VIEW " + outPath);
+    }
+
     @Test public void screensRender() throws Exception {
         Context ctx = RuntimeEnvironment.getApplication();
         boolean en = "en".equals(System.getProperty("render.lang", "bn"));
@@ -174,7 +191,9 @@ public class RenderTest {
                 a.show(MainActivity.SCREEN_SETTINGS);
                 ShadowLooper.idleMainLooper();
                 assertNotNull(findText(a.getWindow().getDecorView(), "Developed by Krishna Dhar"));
-                assertNotNull(findText(a.getWindow().getDecorView(), "1.4"));
+                assertNotNull(findText(a.getWindow().getDecorView(), "1.5"));
+                assertNotNull("storage card missing", findText(
+                        a.getWindow().getDecorView(), en ? "Storage" : "জায়গা"));
                 assertNotNull("autoscan toggle missing", findText(
                         a.getWindow().getDecorView(), en ? "Auto scan" : "অটো স্ক্যান"));
                 assertNotNull("stats card missing in settings", findText(
@@ -477,6 +496,146 @@ public class RenderTest {
         System.out.println("PERSIST+PARSE OK wiki=" + wiki.size() + " gut=" + gut.size());
     }
 
+
+    @Test public void noCopyMigrationDialogMissingAndDelete() throws Exception {
+        Context ctx = RuntimeEnvironment.getApplication();
+        ctx.getSharedPreferences("pathokbondhu", Context.MODE_PRIVATE).edit()
+                .putBoolean("lang_en", false).putInt("theme", 0)
+                .putBoolean("nocopy_migration_done", false).commit();
+        long now = System.currentTimeMillis();
+        // phone original + duplicate app copy (the 687MB situation, small)
+        File phone = new File(ctx.getFilesDir(), "phone/Download");
+        phone.mkdirs();
+        File origin = new File(phone, "golpo.epub");
+        copy(new File(TESTDATA, "sample.epub"), origin);
+        Books.Book ok = new Books.Book();
+        ok.id = "nc1"; ok.title = "গল্পগুচ্ছ"; ok.author = "রবীন্দ্রনাথ ঠাকুর";
+        ok.type = "epub"; ok.file = "nc1.epub"; ok.source = "scan";
+        ok.originPath = origin.getAbsolutePath(); ok.originName = origin.getName();
+        ok.originSize = origin.length();
+        ok.progress = 0.42; ok.scrollY = 777; ok.fav = true;
+        ok.lastOpened = now; ok.added = now;
+        ok.bookmarks.add(new int[]{777}); ok.bookmarkLabels.add("42%");
+        copy(origin, new File(Books.booksDir(ctx), ok.file));
+        // online book: copy must stay
+        Books.Book onl = seedBook(ctx, "nc2", "অনলাইন বই", "", "epub",
+                "sample.epub", 0.1, false, now - 1000);
+        onl.source = "wikisource";
+        // already-reference book whose original is gone
+        Books.Book gone = new Books.Book();
+        gone.id = "nc3"; gone.title = "হারানো বই"; gone.type = "epub";
+        gone.file = ""; gone.ref = true; gone.source = "scan";
+        gone.originPath = new File(phone, "gone.epub").getAbsolutePath();
+        gone.originName = "gone.epub"; gone.originSize = 12345;
+        gone.progress = 0.3; gone.added = now - 2000; gone.lastOpened = now - 2000;
+        // reference text book outside the app, for the reader
+        File refOrigin = new File(phone, "ref.txt");
+        copy(new File(TESTDATA, "sample.txt"), refOrigin);
+        Books.Book refTxt = new Books.Book();
+        refTxt.id = "nc4"; refTxt.title = "রেফারেন্স বই"; refTxt.type = "txt";
+        refTxt.file = ""; refTxt.ref = true; refTxt.source = "scan";
+        refTxt.originPath = refOrigin.getAbsolutePath();
+        refTxt.originName = refOrigin.getName(); refTxt.originSize = refOrigin.length();
+        refTxt.added = now - 3000;
+        List<Books.Book> lib = new ArrayList<>();
+        lib.add(ok); lib.add(onl); lib.add(gone); lib.add(refTxt);
+        Books.save(ctx, lib);
+        long copyBytes = new File(Books.booksDir(ctx), "nc1.epub").length();
+        assertTrue(copyBytes > 0);
+
+        MainActivity a = Robolectric.buildActivity(MainActivity.class)
+                .create().start().resume().visible().get();
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(
+                java.time.Duration.ofSeconds(2));
+        ShadowLooper.idleMainLooper();
+
+        // migration happened: copy gone, original untouched, data preserved
+        assertFalse("app copy deleted", new File(Books.booksDir(ctx), "nc1.epub").exists());
+        assertTrue("original untouched", origin.exists()
+                && origin.length() == copyBytes);
+        assertTrue("online copy kept",
+                new File(Books.booksDir(ctx), "nc2.epub").exists());
+        Books.Book loaded = Books.find(Books.load(ctx), "nc1");
+        assertNotNull(loaded);
+        assertTrue("now reference", loaded.ref && loaded.file.isEmpty());
+        assertEquals(0.42, loaded.progress, 0.001);
+        assertEquals(777, loaded.scrollY);
+        assertTrue(loaded.fav && loaded.bookmarks.size() == 1);
+        // cover generated from the original file
+        for (int i = 0; i < 60; i++) {
+            Thread.sleep(100); ShadowLooper.idleMainLooper();
+            if (Covers.coverFile(ctx, ok).exists()
+                    && Covers.coverFile(ctx, ok).length() > 500) break;
+        }
+        assertTrue("cover from original", Covers.coverFile(ctx, ok).length() > 500);
+
+        // one-time migration dialog, plain Bengali
+        android.app.AlertDialog dlg =
+                org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+        assertNotNull("migration dialog missing", dlg);
+        assertTrue(dlg.isShowing());
+        TextView msg = dlg.findViewById(android.R.id.message);
+        assertNotNull(msg);
+        String text = msg.getText().toString();
+        System.out.println("MIGRATION DIALOG: " + text);
+        assertTrue(text.contains("১টা বই এখন ফোনের আসল ফাইল থেকেই"));
+        assertTrue(text.contains("জায়গা ফেরত পেয়েছো"));
+        assertTrue(text.contains("কপি অ্যাপেই রাখা হয়েছে"));
+        assertTrue(text.contains("আসল ফাইলটা মুছে ফেললে"));
+        renderView(dlg.getWindow().getDecorView(),
+                "/home/hatch/workspace/book-app/test-render-migration-bn.png");
+        dlg.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+        ShadowLooper.idleMainLooper();
+
+        // missing state in library + dialog on open, progress kept
+        a.show(MainActivity.SCREEN_LIBRARY);
+        ShadowLooper.idleMainLooper();
+        assertNotNull("missing label in library", findText(
+                a.getWindow().getDecorView(), "আসল ফাইল পাওয়া যাচ্ছে না"));
+        render(a, "/home/hatch/workspace/book-app/test-render-missing-bn.png");
+        a.openBook(gone);
+        ShadowLooper.idleMainLooper();
+        android.app.AlertDialog missDlg =
+                org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+        assertNotNull(missDlg);
+        TextView missMsg = missDlg.findViewById(android.R.id.message);
+        assertTrue(missMsg.getText().toString().contains("অগ্রগতি আর বুকমার্ক ঠিক আছে"));
+        missDlg.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).performClick();
+        ShadowLooper.idleMainLooper();
+
+        // deleting a reference book from the library keeps the original file
+        a.show(MainActivity.SCREEN_LIBRARY);
+        ShadowLooper.idleMainLooper();
+        TextView del = findText(a.getWindow().getDecorView(), "✕");
+        assertNotNull("delete button missing", del);
+        del.performClick(); // first row = newest book (গল্পগুচ্ছ)
+        ShadowLooper.idleMainLooper();
+        android.app.AlertDialog delDlg =
+                org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+        assertNotNull(delDlg);
+        TextView delMsg = delDlg.findViewById(android.R.id.message);
+        assertTrue("delete msg promises original stays",
+                delMsg.getText().toString().contains("আসল ফাইলটা থাকবে"));
+        delDlg.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+        ShadowLooper.idleMainLooper();
+        assertTrue("original survives library delete", origin.exists());
+        assertNull("book removed from library", Books.find(Books.load(ctx), "nc1"));
+        assertTrue("ignore list has origin", ctx.getSharedPreferences(
+                "pathokbondhu", Context.MODE_PRIVATE)
+                .getStringSet("scan_ignored", new java.util.HashSet<>())
+                .contains(origin.getAbsolutePath()));
+
+        // reader opens a referenced text book from its original path
+        a.openBook(refTxt);
+        for (int i = 0; i < 50; i++) {
+            Thread.sleep(100); ShadowLooper.idleMainLooper();
+            if (findText(a.getWindow().getDecorView(), "পাঠকবন্ধুতে") != null) break;
+        }
+        assertNotNull("referenced reader text",
+                findText(a.getWindow().getDecorView(), "পাঠকবন্ধুতে"));
+        System.out.println("NOCOPY MIGRATION+MISSING+DELETE OK");
+    }
+
     @Test public void v10LibraryMigrationAndSearch() throws Exception {
         Context ctx = RuntimeEnvironment.getApplication();
         // v1.0-style library.json written by hand (exact v1.0 schema)
@@ -503,7 +662,8 @@ public class RenderTest {
         Covers.deleteCover(ctx, epub);
         Covers.deleteCover(ctx, txt);
         ctx.getSharedPreferences("pathokbondhu", Context.MODE_PRIVATE).edit()
-                .putBoolean("lang_en", false).putInt("theme", 0).commit();
+                .putBoolean("lang_en", false).putInt("theme", 0)
+                .putBoolean("nocopy_migration_done", true).commit();
         MainActivity a = Robolectric.buildActivity(MainActivity.class)
                 .create().start().resume().visible().get();
         // covers generated on first open, without re-adding
