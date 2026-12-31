@@ -24,7 +24,7 @@ import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34, qualifiers = "w412dp-h915dp-xxhdpi",
-        manifest = "/home/hatch/workspace/book-app/.build/build3/AndroidManifest.xml",
+        manifest = "/home/hatch/workspace/book-app/.build/build4/AndroidManifest.xml",
         resourceDir = "/home/hatch/workspace/book-app/app/src/main/res")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class RenderTest {
@@ -85,6 +85,31 @@ public class RenderTest {
             }
         }
         return null;
+    }
+
+    static View findByClass(View v, Class<?> cls) {
+        if (cls.isInstance(v)) return v;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View f = findByClass(g.getChildAt(i), cls);
+                if (f != null) return f;
+            }
+        }
+        return null;
+    }
+
+    static void swipe(View v, float fromX, float toX) {
+        long t = android.os.SystemClock.uptimeMillis();
+        float y = 600f;
+        v.dispatchTouchEvent(android.view.MotionEvent.obtain(
+                t, t, android.view.MotionEvent.ACTION_DOWN, fromX, y, 0));
+        v.dispatchTouchEvent(android.view.MotionEvent.obtain(
+                t, t + 90, android.view.MotionEvent.ACTION_MOVE,
+                (fromX + toX) / 2, y + 8, 0));
+        v.dispatchTouchEvent(android.view.MotionEvent.obtain(
+                t, t + 180, android.view.MotionEvent.ACTION_UP, toX, y + 12, 0));
+        ShadowLooper.idleMainLooper();
     }
 
     static void render(MainActivity a, String outPath) throws Exception {
@@ -149,7 +174,7 @@ public class RenderTest {
                 a.show(MainActivity.SCREEN_SETTINGS);
                 ShadowLooper.idleMainLooper();
                 assertNotNull(findText(a.getWindow().getDecorView(), "Developed by Krishna Dhar"));
-                assertNotNull(findText(a.getWindow().getDecorView(), "1.2"));
+                assertNotNull(findText(a.getWindow().getDecorView(), "1.3"));
                 assertNotNull("autoscan toggle missing", findText(
                         a.getWindow().getDecorView(), en ? "Auto scan" : "অটো স্ক্যান"));
                 break;
@@ -217,6 +242,93 @@ public class RenderTest {
         }
         render(a, System.getProperty("render.out",
                 "/home/hatch/workspace/book-app/test-render-home-bn.png"));
+    }
+
+    @Test public void swipeTurnsPageAndScrollsText() throws Exception {
+        Context ctx = RuntimeEnvironment.getApplication();
+        ctx.getSharedPreferences("pathokbondhu", Context.MODE_PRIVATE).edit()
+                .putBoolean("lang_en", false).putInt("theme", 2).commit();
+        List<Books.Book> seeded = seed(ctx);
+        MainActivity a = Robolectric.buildActivity(MainActivity.class)
+                .create().start().resume().visible().get();
+        ShadowLooper.idleMainLooper();
+
+        // CBZ paged reader: swipe left = next, right = previous, clamp at first
+        a.openBook(seeded.get(2));
+        for (int i = 0; i < 50; i++) {
+            Thread.sleep(100); ShadowLooper.idleMainLooper();
+            if (findText(a.getWindow().getDecorView(), "1 / 3") != null) break;
+        }
+        assertNotNull("cbz page 1 label", findText(a.getWindow().getDecorView(), "1 / 3"));
+        View pageArea = findByClass(a.getWindow().getDecorView(), SwipeFrameLayout.class);
+        assertNotNull("swipe page area missing", pageArea);
+        swipe(pageArea, 900f, 200f); // left
+        for (int i = 0; i < 30; i++) {
+            Thread.sleep(100); ShadowLooper.idleMainLooper();
+            if (findText(a.getWindow().getDecorView(), "2 / 3") != null) break;
+        }
+        assertNotNull("swipe left -> page 2", findText(a.getWindow().getDecorView(), "2 / 3"));
+        swipe(pageArea, 200f, 900f); // right
+        assertNotNull("swipe right -> page 1", findText(a.getWindow().getDecorView(), "1 / 3"));
+        swipe(pageArea, 200f, 900f); // right at first page: stays, no wrap/crash
+        assertNotNull("first page clamp", findText(a.getWindow().getDecorView(), "1 / 3"));
+        swipe(pageArea, 600f, 560f); // tiny touch: ignored
+        assertNotNull("small touch ignored", findText(a.getWindow().getDecorView(), "1 / 3"));
+        // CBZ long-press: plain message, no copy
+        pageArea.performLongClick();
+        ShadowLooper.idleMainLooper();
+        String toast = org.robolectric.shadows.ShadowToast.getTextOfLatestToast();
+        System.out.println("CBZ LONGPRESS toast=" + toast);
+        assertNotNull(toast);
+        assertTrue(toast.contains("কপি করা যায় না"));
+        System.out.println("SWIPE CBZ OK");
+
+        // Text reader: swipe left scrolls one screenful down
+        Books.Book longBook = new Books.Book();
+        longBook.id = "long1"; longBook.title = "লম্বা বই"; longBook.author = "";
+        longBook.type = "txt"; longBook.file = "long1.txt";
+        longBook.lastOpened = System.currentTimeMillis(); longBook.added = longBook.lastOpened;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 400; i++)
+            sb.append("পাঠকবন্ধুতে বই পড়া সহজ, লাইন ").append(i).append("\n\n");
+        try (FileOutputStream fos = new FileOutputStream(
+                new File(Books.booksDir(ctx), longBook.file))) {
+            fos.write(sb.toString().getBytes("UTF-8"));
+        }
+        List<Books.Book> all = new ArrayList<>(seeded);
+        all.add(longBook);
+        Books.save(ctx, all);
+        a.openBook(longBook);
+        for (int i = 0; i < 50; i++) {
+            Thread.sleep(100); ShadowLooper.idleMainLooper();
+            if (findText(a.getWindow().getDecorView(), "লাইন 399") != null
+                    || findText(a.getWindow().getDecorView(), "পাঠকবন্ধুতে") != null) break;
+        }
+        render(a, "/home/hatch/workspace/book-app/test-render-reader-themeC.png");
+        View scroll = findByClass(a.getWindow().getDecorView(), SwipeScrollView.class);
+        assertNotNull("swipe scroll view missing", scroll);
+        android.widget.ScrollView sv = (android.widget.ScrollView) scroll;
+        assertEquals(0, sv.getScrollY());
+        swipe(scroll, 900f, 200f); // left = page down
+        for (int i = 0; i < 60 && sv.getScrollY() == 0; i++) {
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(
+                    java.time.Duration.ofMillis(100));
+            ShadowLooper.idleMainLooper();
+            sv.computeScroll();
+            View decor = a.getWindow().getDecorView();
+            decor.draw(new Canvas(Bitmap.createBitmap(
+                    Math.max(1, decor.getWidth()), Math.max(1, decor.getHeight()),
+                    Bitmap.Config.ARGB_8888)));
+            Thread.sleep(20);
+        }
+        System.out.println("SWIPE TEXT scrollY=" + sv.getScrollY()
+                + " height=" + sv.getHeight());
+        assertTrue("swipe left scrolls text down", sv.getScrollY() > 0);
+        // text selection: yellow highlight set on reader text
+        TextView body = findText(a.getWindow().getDecorView(), "পাঠকবন্ধুতে");
+        assertNotNull(body);
+        assertEquals(0x8CFFD54F, body.getHighlightColor());
+        System.out.println("SELECTION HIGHLIGHT OK");
     }
 
     @Test public void emptyLibraryRenders() throws Exception {

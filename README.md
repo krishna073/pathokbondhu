@@ -24,6 +24,14 @@ books, and free books online, in one place.
   by itself (one-time "All files access" permission) — no duplicates.
 - **নতুন লোগো / New logo** (v1.2) — কালো-সোনালি প্রিমিয়াম আইকন।
   Black-gold premium icon.
+- **সোয়াইপে পেজ বদল / Swipe page-turn** (v1.3) — বামে সোয়াইপ = পরের
+  পেজ, ডানে সোয়াইপ = আগের পেজ (PDF/CBZ/টেক্সট সব বইয়ে)।
+  Swipe left = next page, right = previous page, in every reader.
+- **লাইন কপি ও শেয়ার / Copy & share** (v1.3) — লাইনে চেপে ধরে রাখলে
+  হলুদ হাইলাইট, তারপর কপি করুন / শেয়ার। PDF পাতায় চেপে ধরে রাখলে
+  পাতার লেখা খোলে (টেক্সট-লেয়ার থাকলে); স্ক্যান করা PDF হলে অ্যাপ
+  জানিয়ে দেয়। Long-press to select, copy and share lines; long-press a
+  PDF page for its text layer when it has one.
 - **খোঁজা / Search** (v1.1) — নাম বা লেখক দিয়ে লাইব্রেরিতে বই খোঁজা।
   Search the library by title or author.
 - **সব ধরনের ফরম্যাট / All common formats** — PDF, EPUB, TXT, FB2, HTML,

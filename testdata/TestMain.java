@@ -1,5 +1,7 @@
 import com.krishna.pathokbondhu.Extract;
 import com.krishna.pathokbondhu.Scan;
+import com.krishna.pathokbondhu.PdfText;
+import com.krishna.pathokbondhu.Swipe;
 import com.krishna.pathokbondhu.UpdateCheck;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
@@ -151,6 +153,37 @@ public class TestMain {
                 && !Scan.dedupeKey("a.pdf", 1).equals(Scan.dedupeKey("a.pdf", 2)), "");
         check("scan ext normalize", Scan.extOf("x.HTM").equals("html")
                 && Scan.extOf("noext").equals(""), "");
+
+        // v1.3 swipe page-turn logic (threshold 150px as on phone ~56dp)
+        check("swipe left = next", Swipe.decide(-300, 20, 200, 150) == 1, "");
+        check("swipe right = prev", Swipe.decide(300, -20, 200, 150) == -1, "");
+        check("swipe small touch ignored", Swipe.decide(-60, 5, 150, 150) == 0, "");
+        check("swipe vertical ignored", Swipe.decide(-200, 260, 250, 150) == 0, "");
+        check("swipe diagonal-ish ignored", Swipe.decide(-200, 150, 250, 150) == 0, "");
+        check("swipe slow drag ignored", Swipe.decide(-400, 10, 1500, 150) == 0, "");
+        check("swipe at threshold counts", Swipe.decide(-150, 0, 300, 150) == 1, "");
+        check("swipe clamp first/last no wrap",
+                Swipe.clampPage(0, -1, 188) == 0
+                && Swipe.clampPage(187, 1, 188) == 187
+                && Swipe.clampPage(6, 1, 188) == 7
+                && Swipe.clampPage(6, -1, 188) == 5
+                && Swipe.clampPage(0, 1, 0) == 0, "");
+
+        // v1.3 PDF text-layer extraction (samples: make_pdf_samples.py)
+        String pdfText = PdfText.extractPageText(new File(dir, "sample-text.pdf"), 0);
+        check("pdf text Tj+TJ flate", pdfText != null
+                && pdfText.contains("PathokBondhu sample PDF page")
+                && pdfText.contains("Second line here"),
+                String.valueOf(pdfText));
+        String pdfBn = PdfText.extractPageText(new File(dir, "sample-bengali.pdf"), 0);
+        check("pdf bengali ToUnicode exact", "পাঠকবন্ধুতে বই পড়া সহজ".equals(pdfBn),
+                String.valueOf(pdfBn));
+        check("pdf image-only null", PdfText.extractPageText(
+                new File(dir, "sample-image.pdf"), 0) == null, "");
+        check("pdf bad page null", PdfText.extractPageText(
+                new File(dir, "sample-text.pdf"), 5) == null, "");
+        check("pdf corrupt null", PdfText.extractPageText(
+                new File(dir, "sample.txt"), 0) == null, "");
 
         System.out.println("RESULT pass=" + pass + " fail=" + fail);
         if (fail > 0) System.exit(1);

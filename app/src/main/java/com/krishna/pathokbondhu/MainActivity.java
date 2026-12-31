@@ -46,7 +46,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * পাঠকবন্ধু / PathokBondhu v1.2 — real covers, black-gold logo, auto-scan.
+ * পাঠকবন্ধু / PathokBondhu v1.3 — real covers, black-gold logo, auto-scan,
+ * swipe page-turn (left = next, right = previous).
  * Own PDF/EPUB/TXT + free online books (Bangla Wikisource, Gutenberg).
  * Plain Android views, no dependencies. Three themes, বাংলা | EN.
  */
@@ -97,6 +98,7 @@ public class MainActivity extends Activity {
     private ParcelFileDescriptor pdfFd;
     private ImageView pdfImage;
     private TextView pdfPageLabel;
+    private int pendingPageAnimDir = 0; // swipe direction awaiting new page bitmap
 
     // auto-scan state (package-private for render tests)
     boolean scanning = false;
@@ -1642,7 +1644,9 @@ public class MainActivity extends Activity {
         pdfImage = null;
         if (readerBook == null) return new View(this);
         if ("pdf".equals(readerBook.type) || "cbz".equals(readerBook.type)) {
-            FrameLayout frame = new FrameLayout(this);
+            SwipeFrameLayout frame = new SwipeFrameLayout(this);
+            frame.setSwipeListener(dir -> turnPageSwipe(dir), dp(56));
+            frame.setOnLongClickListener(v -> { longPressPage(); return true; });
             frame.setBackgroundColor(theme() == 0 ? 0xFF05080D : p.bg);
             pdfImage = new ImageView(this);
             pdfImage.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -1651,7 +1655,9 @@ public class MainActivity extends Activity {
             loadPageBook();
             return frame;
         }
-        readerScroll = new ScrollView(this);
+        SwipeScrollView swipeScroll = new SwipeScrollView(this);
+        swipeScroll.setSwipeListener(dir -> swipeTextPage(dir), dp(64));
+        readerScroll = swipeScroll;
         readerScroll.setFillViewport(true);
         readerTextViews.clear();
         readerTextView = readerTextBlock(t("বই খুলছে…", "Opening book…"));
@@ -1692,6 +1698,7 @@ public class MainActivity extends Activity {
         v.setLineSpacing(0, 1.55f);
         v.setPadding(dp(22), dp(10), dp(22), dp(10));
         v.setTextIsSelectable(true);
+        applySelectionActions(v);
         readerTextViews.add(v);
         return v;
     }
@@ -1854,7 +1861,17 @@ public class MainActivity extends Activity {
                     if (bmp == null) throw new Exception("bad image");
                 }
                 final Bitmap showBmp = bmp;
-                ui.post(() -> { if (readerBook == b && pdfImage != null) pdfImage.setImageBitmap(showBmp); });
+                ui.post(() -> {
+                    if (readerBook != b || pdfImage == null) return;
+                    pdfImage.setImageBitmap(showBmp);
+                    if (pendingPageAnimDir != 0) {
+                        // gentle slide-in from the swipe side
+                        pdfImage.setTranslationX(pendingPageAnimDir > 0 ? dp(56) : -dp(56));
+                        pdfImage.setAlpha(0.35f);
+                        pdfImage.animate().translationX(0).alpha(1f).setDuration(240).start();
+                        pendingPageAnimDir = 0;
+                    }
+                });
             } catch (Exception e) {
                 ui.post(() -> toast(t("এই পাতাটা দেখানো যায়নি।", "This page could not be shown.")));
             }
@@ -1868,10 +1885,159 @@ public class MainActivity extends Activity {
 
     private void turnPage(int delta) {
         if (readerBook == null || readerBook.pageCount == 0) return;
-        int next = readerBook.page + delta;
-        if (next < 0 || next >= readerBook.pageCount) return;
+        int next = Swipe.clampPage(readerBook.page, delta, readerBook.pageCount);
+        if (next == readerBook.page) return;
         readerBook.page = next;
         renderPage();
+    }
+
+    /** Swipe left (+1) = next page, swipe right (-1) = previous page. */
+    private void turnPageSwipe(int dir) {
+        if (readerBook == null || readerBook.pageCount == 0) return;
+        int next = Swipe.clampPage(readerBook.page, dir, readerBook.pageCount);
+        if (next == readerBook.page) {
+            // first/last page: small nudge, no wrap, no crash
+            if (pdfImage != null) {
+                pdfImage.animate().translationX(dir > 0 ? -dp(22) : dp(22))
+                        .setDuration(110)
+                        .withEndAction(() -> {
+                            if (pdfImage != null)
+                                pdfImage.animate().translationX(0).setDuration(140).start();
+                        }).start();
+            }
+            return;
+        }
+        pendingPageAnimDir = dir;
+        turnPage(dir);
+    }
+
+    /** Text reader: swipe scrolls one screenful down (+1) or up (-1). */
+    private void swipeTextPage(int dir) {
+        if (readerScroll == null) return;
+        int amount = (int) (readerScroll.getHeight() * 0.9f);
+        if (amount <= 0) return;
+        final ScrollView sv = readerScroll;
+        int max = Math.max(0, readerContentHeight() - sv.getHeight());
+        int from = sv.getScrollY();
+        int to = Math.max(0, Math.min(max, from + dir * amount));
+        if (to == from) return;
+        android.animation.ValueAnimator anim =
+                android.animation.ValueAnimator.ofInt(from, to);
+        anim.setDuration(280);
+        anim.addUpdateListener(a -> sv.scrollTo(0, (Integer) a.getAnimatedValue()));
+        anim.start();
+        ui.postDelayed(this::saveReaderProgress, 500);
+    }
+
+    // ---- copy / share selection (v1.3) ----
+    /** Yellow highlight + কপি করুন / শেয়ার popup on long-press selection. */
+    private void applySelectionActions(TextView v) {
+        v.setHighlightColor(0x8CFFD54F);
+        v.setCustomSelectionActionModeCallback(new android.view.ActionMode.Callback() {
+            @Override public boolean onCreateActionMode(
+                    android.view.ActionMode mode, android.view.Menu menu) {
+                menu.clear();
+                menu.add(0, 1, 0, t("কপি করুন", "Copy"));
+                menu.add(0, 2, 1, t("শেয়ার", "Share"));
+                return true;
+            }
+            @Override public boolean onPrepareActionMode(
+                    android.view.ActionMode mode, android.view.Menu menu) {
+                return false;
+            }
+            @Override public boolean onActionItemClicked(
+                    android.view.ActionMode mode, android.view.MenuItem item) {
+                String selected = selectedText(v);
+                if (selected.isEmpty()) return false;
+                if (item.getItemId() == 1) copyText(selected);
+                else if (item.getItemId() == 2) shareText(selected);
+                else return false;
+                mode.finish();
+                return true;
+            }
+            @Override public void onDestroyActionMode(android.view.ActionMode mode) {}
+        });
+    }
+
+    private String selectedText(TextView v) {
+        int a = v.getSelectionStart(), b = v.getSelectionEnd();
+        if (a < 0 || b < 0 || a == b || v.getText() == null) return "";
+        int from = Math.min(a, b), to = Math.max(a, b);
+        to = Math.min(to, v.getText().length());
+        return v.getText().subSequence(from, to).toString();
+    }
+
+    private void copyText(String text) {
+        android.content.ClipboardManager cm = (android.content.ClipboardManager)
+                getSystemService(CLIPBOARD_SERVICE);
+        if (cm != null) cm.setPrimaryClip(
+                android.content.ClipData.newPlainText("PathokBondhu", text));
+        toast(t("কপি হয়েছে", "Copied"));
+    }
+
+    private void shareText(String text) {
+        String title = readerBook == null ? "পাঠকবন্ধু" : readerBook.title;
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType("text/plain");
+        send.putExtra(Intent.EXTRA_SUBJECT, title);
+        send.putExtra(Intent.EXTRA_TEXT, text + "\n\n— " + title);
+        startActivity(Intent.createChooser(send, t("শেয়ার", "Share")));
+    }
+
+    /** Long-press on PDF/CBZ page: copy/share the page's text layer. */
+    private void longPressPage() {
+        if (readerBook == null) return;
+        if ("cbz".equals(readerBook.type)) {
+            toast(t("ছবির বই থেকে লেখা কপি করা যায় না",
+                    "Text can't be copied from a picture book"));
+            return;
+        }
+        if (!"pdf".equals(readerBook.type)) return;
+        final Books.Book b = readerBook;
+        final int page = b.page;
+        toast(t("পাতার লেখা খুঁজছি…", "Looking for page text…"));
+        new Thread(() -> {
+            String text = PdfText.extractPageText(
+                    new File(Books.booksDir(this), b.file), page);
+            ui.post(() -> {
+                if (readerBook != b) return;
+                if (text == null) {
+                    toast(t("এই PDF থেকে লেখা কপি করা যাচ্ছে না",
+                            "Text can't be copied from this PDF"));
+                    return;
+                }
+                showPageTextDialog(text, page);
+            });
+        }).start();
+    }
+
+    private void showPageTextDialog(String text, int page) {
+        Pal p = pal();
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(17);
+        tv.setTextColor(p.ink);
+        tv.setTypeface(Typeface.SERIF);
+        tv.setLineSpacing(0, 1.5f);
+        tv.setPadding(dp(22), dp(14), dp(22), dp(14));
+        tv.setTextIsSelectable(true);
+        applySelectionActions(tv);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(tv);
+        new AlertDialog.Builder(this)
+                .setTitle(t("পাতা ", "Page ") + (page + 1)
+                        + t("-এর লেখা", " text"))
+                .setView(scroll)
+                .setPositiveButton(t("কপি করুন", "Copy"), (d, w) -> {
+                    String sel = selectedText(tv);
+                    copyText(sel.isEmpty() ? text : sel);
+                })
+                .setNeutralButton(t("শেয়ার", "Share"), (d, w) -> {
+                    String sel = selectedText(tv);
+                    shareText(sel.isEmpty() ? text : sel);
+                })
+                .setNegativeButton(t("বন্ধ", "Close"), null)
+                .show();
     }
 
     private void closePdf() {
