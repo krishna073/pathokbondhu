@@ -39,11 +39,14 @@ books, and free books online, in one place.
   Brightness slider in the reader (remembered), auto-scroll in text
   books (adjustable speed, touch pauses), and reading stats on Home
   and in Settings (today / last 7 days / pages / streak, local only).
-- **অটো পাতা বদল / Auto page turn** (v1.12) — PDF/CBZ-তে ☀ প্যানেল
-  থেকে চালু করলে প্রতি ১০–১২০ সেকেন্ডে (ডিফল্ট ৩০) পাতা নিজে বদলাবে;
-  স্ক্রিনে ছুঁলেই থামবে, শেষ পাতায় নিজে বন্ধ হবে। Timed page turn for
-  PDF/CBZ from the ☀ panel (10–120s, default 30s, remembered); touching
-  the screen stops it, and it stops by itself on the last page.
+- **অটো পাতা বদল / Auto page turn** (v1.12, কাউন্টডাউন v1.13) — PDF/CBZ-তে
+  ☀ প্যানেল থেকে চালু করলে প্রতি ১০–১২০ সেকেন্ডে (ডিফল্ট ৩০) পাতা নিজে
+  বদলাবে; পাতার ডান পাশে উপরে ছোট কাউন্টডাউন সংখ্যা (ব্যাকগ্রাউন্ড ছাড়া)
+  বাকি সেকেন্ড দেখাবে। স্ক্রিনে ছুঁলেই থামবে, শেষ পাতায় নিজে বন্ধ হবে।
+  Timed page turn for PDF/CBZ from the ☀ panel (10–120s, default 30s,
+  remembered) with a small plain countdown number at the top-right of
+  the page (no background); touching the screen stops it, and it stops
+  by itself on the last page.
 - **নাইট মোড / Night Mode** (v1.10, হালকা উষ্ণ রূপ v1.11) — পড়ার পাতায়
   ☀-এর পাশে ☾ বাটন: এক চাপে হালকা উষ্ণ ক্রিম পাতা আর গাঢ় বাদামি
   লেখা, সব বইয়ে (PDF-সহ), রঙ উল্টায় না। ☀ প্যানেলে উষ্ণতার স্লাইডার,

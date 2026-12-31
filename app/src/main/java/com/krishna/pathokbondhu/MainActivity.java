@@ -19,6 +19,7 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
+import android.os.SystemClock;
 import android.graphics.pdf.PdfRenderer;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
@@ -50,8 +51,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * পাঠকবন্ধু / PathokBondhu v1.12 — PDF/CBZ অটো পাতা বদল / auto
- * page-turn (timed, touch stops), নাইট মোড / Night Mode (light warm
+ * পাঠকবন্ধু / PathokBondhu v1.13 — PDF/CBZ অটো পাতা বদল / auto
+ * page-turn (timed, touch stops, small countdown number top-right,
+ * no background), নাইট মোড / Night Mode (light warm
  * cream page, dark text, moon button + warmth slider), greeting says the
  * reader's own name (asked once on fresh install, never on upgrade),
  * popular online shelf, real covers, black-gold logo, auto-scan,
@@ -131,6 +133,9 @@ public class MainActivity extends Activity {
     TextView autoPageBtn;
     TextView autoPageIntervalLabel;
     boolean autoPageTurning = false;
+    // v1.13 countdown: plain number top-right of the page, no background
+    TextView autoPageCountdown;
+    private long autoPageDeadlineMs = 0;
     private boolean foreground = false;
     private long lastActivityMs = 0;
     private int statsMaxCountedY = 0;
@@ -2343,6 +2348,15 @@ public class MainActivity extends Activity {
         for (ImageView iv : readerImageViews)
             iv.setColorFilter(on ? new ColorMatrixColorFilter(
                     new ColorMatrix(NightMode.imageMatrix(strength))) : null);
+        if (autoPageCountdown != null)
+            autoPageCountdown.setTextColor(countdownColor());
+    }
+
+    /** Countdown colour: subtle gold-brown like the demo, readable
+     *  on the light/night-cream page corner it sits on and still
+     *  visible over theme A's dark page frame. */
+    private int countdownColor() {
+        return 0xFFA8741A;
     }
 
     private View readerToolsPanel() {
@@ -2585,10 +2599,50 @@ public class MainActivity extends Activity {
             autoPageIntervalLabel.setText(autoPageIntervalText());
         markActivity();
         if (autoPageTurning) {
+            autoPageDeadlineMs = SystemClock.uptimeMillis() + next * 1000L;
             ui.removeCallbacks(autoPageTick);
             ui.postDelayed(autoPageTick, next * 1000L);
+            refreshCountdown(); // resets to the new interval at once
+            scheduleCountdownTick();
         }
     }
+
+    /** Seconds left until the next auto turn (ceil, so it shows the
+     *  full interval at start and ১ in the last second). */
+    int autoPageRemainingSec() {
+        if (!autoPageTurning) return 0;
+        long leftMs = autoPageDeadlineMs - SystemClock.uptimeMillis();
+        return (int) Math.max(0, (leftMs + 999) / 1000);
+    }
+
+    /** Show/hide + update the plain countdown number (BN numerals
+     *  in BN mode via num()). Hidden whenever not running. */
+    void refreshCountdown() {
+        if (autoPageCountdown == null) return;
+        if (!autoPageTurning) {
+            autoPageCountdown.setVisibility(View.GONE);
+            return;
+        }
+        autoPageCountdown.setText(num(autoPageRemainingSec()));
+        autoPageCountdown.setContentDescription(
+                t("পরের পাতা ", "Next page in ")
+                        + num(autoPageRemainingSec())
+                        + t(" সেকেন্ডে", " seconds"));
+        autoPageCountdown.setVisibility(View.VISIBLE);
+    }
+
+    private void scheduleCountdownTick() {
+        ui.removeCallbacks(autoPageCountTick);
+        if (autoPageTurning) ui.postDelayed(autoPageCountTick, 1000);
+    }
+
+    private final Runnable autoPageCountTick = new Runnable() {
+        @Override public void run() {
+            if (!autoPageTurning) return;
+            refreshCountdown();
+            ui.postDelayed(this, 1000);
+        }
+    };
 
     private final Runnable autoPageTick = new Runnable() {
         @Override public void run() {
@@ -2607,11 +2661,15 @@ public class MainActivity extends Activity {
             turnPage(1); // saves position, counts stats page
             if (!ReaderTools.hasNextPage(readerBook.page,
                     readerBook.pageCount)) {
-                stopAutoPageTurn();
+                stopAutoPageTurn(); // countdown hides with it
                 toast(t("শেষ পাতা — অটো পাতা বদল বন্ধ হলো।",
                         "Last page — auto page turn stopped."));
                 return;
             }
+            autoPageDeadlineMs = SystemClock.uptimeMillis()
+                    + autoPageIntervalSec() * 1000L;
+            refreshCountdown(); // back to the full interval
+            scheduleCountdownTick();
             ui.postDelayed(this, autoPageIntervalSec() * 1000L);
         }
     };
@@ -2630,6 +2688,10 @@ public class MainActivity extends Activity {
                 android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         refreshAutoPageBtn();
         markActivity();
+        autoPageDeadlineMs = SystemClock.uptimeMillis()
+                + autoPageIntervalSec() * 1000L;
+        refreshCountdown();
+        scheduleCountdownTick();
         ui.removeCallbacks(autoPageTick);
         ui.postDelayed(autoPageTick, autoPageIntervalSec() * 1000L);
     }
@@ -2638,6 +2700,8 @@ public class MainActivity extends Activity {
         if (!autoPageTurning) return;
         autoPageTurning = false;
         ui.removeCallbacks(autoPageTick);
+        ui.removeCallbacks(autoPageCountTick);
+        refreshCountdown(); // hides the number
         if (!autoScrolling) getWindow().clearFlags(
                 android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         refreshAutoPageBtn();
@@ -2733,6 +2797,7 @@ public class MainActivity extends Activity {
         readerImageViews.clear();
         pdfImage = null;
         readerFrame = null;
+        autoPageCountdown = null;
         if (readerBook == null) return new View(this);
         if ("pdf".equals(readerBook.type) || "cbz".equals(readerBook.type)) {
             SwipeFrameLayout frame = new SwipeFrameLayout(this);
@@ -2752,7 +2817,23 @@ public class MainActivity extends Activity {
             pdfImage.setScaleType(ImageView.ScaleType.FIT_CENTER);
             frame.addView(pdfImage, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            // v1.13: countdown seconds, small plain number at the
+            // top-right of the page area, NO background (Krishna's
+            // demo), never blocks touches
+            autoPageCountdown = tv("", 16, countdownColor(), true);
+            autoPageCountdown.setBackground(null);
+            autoPageCountdown.setClickable(false);
+            autoPageCountdown.setFocusable(false);
+            autoPageCountdown.setVisibility(View.GONE);
+            FrameLayout.LayoutParams cp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            cp.gravity = Gravity.TOP | Gravity.END;
+            cp.topMargin = dp(6);
+            cp.rightMargin = dp(14);
+            frame.addView(autoPageCountdown, cp);
             applyNightLive();
+            refreshCountdown();
             loadPageBook();
             return frame;
         }

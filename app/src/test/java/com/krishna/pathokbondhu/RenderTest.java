@@ -838,6 +838,15 @@ public class RenderTest {
         assertEquals("চালু", a.autoPageBtn.getText().toString());
         render(a, "/home/hatch/workspace/book-app/test-render-autopage-panel-bn.png");
 
+        // countdown hidden before start (v1.13)
+        assertNotNull("countdown view exists", a.autoPageCountdown);
+        assertEquals("countdown hidden when off",
+                View.GONE, a.autoPageCountdown.getVisibility());
+        assertNull("countdown has no background",
+                a.autoPageCountdown.getBackground());
+        assertFalse("countdown never blocks touches",
+                a.autoPageCountdown.isClickable());
+
         // start: advances only after the interval
         a.autoPageBtn.performClick();
         ShadowLooper.idleMainLooper();
@@ -845,23 +854,41 @@ public class RenderTest {
         assertEquals("বন্ধ", a.autoPageBtn.getText().toString());
         assertTrue("screen kept awake", (a.getWindow().getAttributes().flags
                 & android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0);
+        // countdown shows the full interval, BN numerals, top-right
+        assertEquals("countdown visible", View.VISIBLE,
+                a.autoPageCountdown.getVisibility());
+        assertEquals("৩০", a.autoPageCountdown.getText().toString());
         org.robolectric.shadows.ShadowSystemClock.advanceBy(
-                java.time.Duration.ofSeconds(29));
+                java.time.Duration.ofSeconds(3));
+        ShadowLooper.idleMainLooper();
+        assertEquals("countdown decreases", "২৭",
+                a.autoPageCountdown.getText().toString());
+        sun.performClick(); // close panel for a clean screenshot
+        ShadowLooper.idleMainLooper();
+        render(a, "/home/hatch/workspace/book-app/test-render-autopage-countdown-bn.png");
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(
+                java.time.Duration.ofSeconds(26));
         ShadowLooper.idleMainLooper();
         assertNotNull("no turn before interval",
                 findText(a.getWindow().getDecorView(), "1 / 3"));
+        assertEquals("countdown last second", "১",
+                a.autoPageCountdown.getText().toString());
         org.robolectric.shadows.ShadowSystemClock.advanceBy(
                 java.time.Duration.ofSeconds(2));
         ShadowLooper.idleMainLooper();
         assertNotNull("auto turn to page 2",
                 findText(a.getWindow().getDecorView(), "2 / 3"));
         assertTrue("still running on page 2", a.autoPageTurning);
+        assertEquals("countdown resets after turn", "৩০",
+                a.autoPageCountdown.getText().toString());
 
         // interval change while running: new 40s counts from now
         a.changeAutoPageInterval(1);
         assertEquals(40, prefs.getInt("autopage_interval_sec", -1));
         assertEquals("প্রতি ৪০ সেকেন্ডে",
                 a.autoPageIntervalLabel.getText().toString());
+        assertEquals("countdown resets on interval change", "৪০",
+                a.autoPageCountdown.getText().toString());
         org.robolectric.shadows.ShadowSystemClock.advanceBy(
                 java.time.Duration.ofSeconds(30));
         ShadowLooper.idleMainLooper();
@@ -874,6 +901,8 @@ public class RenderTest {
                 findText(a.getWindow().getDecorView(), "3 / 3"));
         assertFalse("stops by itself on last page", a.autoPageTurning);
         assertEquals("চালু", a.autoPageBtn.getText().toString());
+        assertEquals("countdown hidden on last page stop",
+                View.GONE, a.autoPageCountdown.getVisibility());
         long pages = Stats.totalPages(
                 Stats.parse(prefs.getString("reading_stats", "")));
         System.out.println("AUTOPAGE stats pages=" + pages);
@@ -890,6 +919,8 @@ public class RenderTest {
         assertTrue(a.autoPageTurning);
         tap(pageArea, w * 0.9f); // right tap would turn; here it only stops
         assertFalse("tap stops auto page", a.autoPageTurning);
+        assertEquals("countdown hidden after touch stop",
+                View.GONE, a.autoPageCountdown.getVisibility());
         assertNotNull("stop tap does not turn",
                 findText(a.getWindow().getDecorView(), "2 / 3"));
         a.startAutoPageTurn();
