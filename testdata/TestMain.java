@@ -195,6 +195,25 @@ public class TestMain {
                 && Swipe.clampPage(6, -1, 188) == 5
                 && Swipe.clampPage(0, 1, 0) == 0, "");
 
+        // v1.8 tap sides to turn page (width 1080, slop 24px)
+        check("tap left zone = prev", Swipe.decideTap(100, 1080, 4, 3, 120, 24) == -1, "");
+        check("tap right zone = next", Swipe.decideTap(980, 1080, -4, 3, 120, 24) == 1, "");
+        check("tap middle = nothing", Swipe.decideTap(540, 1080, 0, 0, 120, 24) == 0, "");
+        check("tap zone edges", Swipe.decideTap(300, 1080, 0, 0, 120, 24) == -1
+                && Swipe.decideTap(310, 1080, 0, 0, 120, 24) == 0
+                && Swipe.decideTap(770, 1080, 0, 0, 120, 24) == 0
+                && Swipe.decideTap(780, 1080, 0, 0, 120, 24) == 1, "");
+        check("slow press is not a tap", Swipe.decideTap(980, 1080, 0, 0, 900, 24) == 0
+                && Swipe.decideTap(100, 1080, 0, 0, 2000, 24) == 0, "");
+        check("moved touch is not a tap", Swipe.decideTap(980, 1080, 60, 0, 120, 24) == 0
+                && Swipe.decideTap(100, 1080, 0, 60, 120, 24) == 0, "");
+        check("copy hold is full 2s", Swipe.COPY_HOLD_MS == 2000, "");
+        check("selection forward delay lands at 2s",
+                Swipe.selectionForwardDelayMs(500) == 1500
+                && Swipe.selectionForwardDelayMs(400) == 1600
+                && Swipe.selectionForwardDelayMs(0) == 2000
+                && Swipe.selectionForwardDelayMs(5000) == 800, "");
+
         // v1.3 PDF text-layer extraction (samples: make_pdf_samples.py)
         String pdfText = PdfText.extractPageText(new File(dir, "sample-text.pdf"), 0);
         check("pdf text Tj+TJ flate", pdfText != null

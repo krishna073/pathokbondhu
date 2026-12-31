@@ -2315,9 +2315,9 @@ public class MainActivity extends Activity {
             autoScrollBtn = null;
             autoSpeedLabel = null;
             panel.addView(tv(t("অটো-স্ক্রল শুধু লেখার বইয়ে (EPUB/TXT) চলবে; "
-                            + "PDF-তে সোয়াইপেই পাতা বদলাও।",
+                            + "PDF-তে সোয়াইপ বা দুই পাশে টাচে পাতা বদলাও।",
                     "Auto-scroll works in text books (EPUB/TXT); "
-                            + "swipe to turn PDF pages."), 13, p.mut, false));
+                            + "swipe or tap the sides to turn PDF pages."), 13, p.mut, false));
         }
         return panel;
     }
@@ -2469,12 +2469,11 @@ public class MainActivity extends Activity {
         if ("pdf".equals(readerBook.type) || "cbz".equals(readerBook.type)) {
             SwipeFrameLayout frame = new SwipeFrameLayout(this);
             frame.setSwipeListener(dir -> turnPageSwipe(dir), dp(56));
-            frame.setOnTouchListener((v, ev) -> {
-                if (ev.getActionMasked() == android.view.MotionEvent.ACTION_DOWN)
-                    markActivity();
-                return false;
-            });
-            frame.setOnLongClickListener(v -> { longPressPage(); return true; });
+            // v1.8: tap left/right side turns the page; copy needs a
+            // full 2-second hold (no more slight-press copy popup)
+            frame.setTapListener(dir -> turnPageSwipe(dir));
+            frame.setHoldListener(() -> longPressPage());
+            frame.setTouchDownListener(() -> markActivity());
             frame.setBackgroundColor(theme() == 0 ? 0xFF05080D : p.bg);
             pdfImage = new ImageView(this);
             pdfImage.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -2485,9 +2484,14 @@ public class MainActivity extends Activity {
         }
         SwipeScrollView swipeScroll = new SwipeScrollView(this);
         swipeScroll.setSwipeListener(dir -> swipeTextPage(dir), dp(64));
+        // v1.8: tap left/right side = screenful back/forward; copy
+        // selection only after a full 2-second hold
+        swipeScroll.setTapListener(dir -> swipeTextPage(dir));
         swipeScroll.setTouchDownListener(() -> {
             markActivity();
+            boolean wasAutoScrolling = autoScrolling;
             stopAutoScroll(); // touching the screen pauses auto-scroll
+            return wasAutoScrolling; // that tap stops scroll, no page turn
         });
         readerScroll = swipeScroll;
         readerScroll.setFillViewport(true);
@@ -2766,9 +2770,14 @@ public class MainActivity extends Activity {
         turnPage(dir);
     }
 
-    /** Text reader: swipe scrolls one screenful down (+1) or up (-1). */
+    /** Text reader: swipe/tap scrolls one screenful down (+1) or up (-1). */
     private void swipeTextPage(int dir) {
         markActivity();
+        for (TextView v : readerTextViews) {
+            if (v.getText() instanceof android.text.Spannable)
+                android.text.Selection.removeSelection(
+                        (android.text.Spannable) v.getText());
+        }
         if (readerScroll == null) return;
         int amount = (int) (readerScroll.getHeight() * 0.9f);
         if (amount <= 0) return;

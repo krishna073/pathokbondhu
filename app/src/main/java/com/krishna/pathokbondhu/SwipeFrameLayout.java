@@ -1,49 +1,100 @@
 package com.krishna.pathokbondhu;
 
 import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.MotionEvent;
+import android.view.ViewConfiguration;
 import android.widget.FrameLayout;
 
 /**
- * Page area (PDF/CBZ) that reports horizontal swipes.
- * Observes touches in dispatchTouchEvent and always passes them on,
- * so nothing else about the page view changes.
+ * Page area (PDF/CBZ): swipe, tap-side page turn, and 2-second hold
+ * for copy (v1.8). Observes touches in dispatchTouchEvent and always
+ * passes them on, so nothing else about the page view changes.
+ * A hold shorter than Swipe.COPY_HOLD_MS does nothing at all;
+ * moving the finger cancels the hold. A fired hold suppresses the
+ * tap/swipe that the release would otherwise cause.
  */
 public class SwipeFrameLayout extends FrameLayout {
+    public interface TapListener { void onTap(int direction); }
+    public interface HoldListener { void onHold(); }
+
     private Swipe.Listener listener;
+    private TapListener tapListener;
+    private HoldListener holdListener;
+    private Runnable touchDownListener;
     private float thresholdPx = 120f;
+    private final float slopPx;
     private float downX, downY;
     private long downTime;
     private boolean tracking;
+    private boolean holdFired;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable holdRunnable = () -> {
+        if (!tracking) return;
+        holdFired = true;
+        if (holdListener != null) holdListener.onHold();
+    };
 
-    public SwipeFrameLayout(Context ctx) { super(ctx); }
+    public SwipeFrameLayout(Context ctx) {
+        super(ctx);
+        slopPx = ViewConfiguration.get(ctx).getScaledTouchSlop();
+        setClickable(true);      // keep receiving the whole gesture
+        setLongClickable(false); // no system ~0.5s long-press (v1.8)
+    }
 
     public void setSwipeListener(Swipe.Listener l, float thresholdPx) {
         this.listener = l;
         this.thresholdPx = thresholdPx;
     }
 
+    public void setTapListener(TapListener l) { this.tapListener = l; }
+    public void setHoldListener(HoldListener l) { this.holdListener = l; }
+    public void setTouchDownListener(Runnable r) { this.touchDownListener = r; }
+
     @Override public boolean dispatchTouchEvent(MotionEvent ev) {
         switch (ev.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
+                if (touchDownListener != null) touchDownListener.run();
                 downX = ev.getX(); downY = ev.getY();
-                downTime = ev.getEventTime(); tracking = true;
+                downTime = ev.getEventTime(); tracking = true; holdFired = false;
+                handler.removeCallbacks(holdRunnable);
+                handler.postDelayed(holdRunnable, Swipe.COPY_HOLD_MS);
+                break;
+            case MotionEvent.ACTION_MOVE:
+                if (tracking && (Math.abs(ev.getX() - downX) > slopPx
+                        || Math.abs(ev.getY() - downY) > slopPx)) {
+                    handler.removeCallbacks(holdRunnable); // movement cancels copy
+                }
                 break;
             case MotionEvent.ACTION_UP:
-                if (tracking && listener != null) {
-                    int dir = Swipe.decide(ev.getX() - downX, ev.getY() - downY,
-                            ev.getEventTime() - downTime, thresholdPx);
-                    if (dir != 0) listener.onSwipe(dir);
+                handler.removeCallbacks(holdRunnable);
+                if (tracking && !holdFired) {
+                    float dx = ev.getX() - downX, dy = ev.getY() - downY;
+                    long dur = ev.getEventTime() - downTime;
+                    int dir = Swipe.decide(dx, dy, dur, thresholdPx);
+                    if (dir != 0) {
+                        if (listener != null) listener.onSwipe(dir);
+                    } else if (tapListener != null) {
+                        int tap = Swipe.decideTap(downX, getWidth(), dx, dy, dur, slopPx);
+                        if (tap != 0) tapListener.onTap(tap);
+                    }
                 }
                 tracking = false;
                 break;
             case MotionEvent.ACTION_CANCEL:
             case MotionEvent.ACTION_POINTER_DOWN:
+                handler.removeCallbacks(holdRunnable);
                 tracking = false;
                 break;
             default:
                 break;
         }
         return super.dispatchTouchEvent(ev);
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        handler.removeCallbacks(holdRunnable);
+        super.onDetachedFromWindow();
     }
 }

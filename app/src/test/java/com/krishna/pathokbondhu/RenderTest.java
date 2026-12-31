@@ -24,7 +24,7 @@ import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34, qualifiers = "w412dp-h915dp-xxhdpi",
-        manifest = "/home/hatch/workspace/book-app/.build/build8/AndroidManifest.xml",
+        manifest = "/home/hatch/workspace/book-app/.build/build9/AndroidManifest.xml",
         resourceDir = "/home/hatch/workspace/book-app/app/src/main/res")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class RenderTest {
@@ -111,6 +111,30 @@ public class RenderTest {
                 (fromX + toX) / 2, y + 8, 0));
         v.dispatchTouchEvent(android.view.MotionEvent.obtain(
                 t, t + 180, android.view.MotionEvent.ACTION_UP, toX, y + 12, 0));
+        ShadowLooper.idleMainLooper();
+    }
+
+    /** Quick tap at x (100ms, no movement). */
+    static void tap(View v, float x) {
+        long t = android.os.SystemClock.uptimeMillis();
+        v.dispatchTouchEvent(android.view.MotionEvent.obtain(
+                t, t, android.view.MotionEvent.ACTION_DOWN, x, 600f, 0));
+        v.dispatchTouchEvent(android.view.MotionEvent.obtain(
+                t, t + 100, android.view.MotionEvent.ACTION_UP, x, 600f, 0));
+        ShadowLooper.idleMainLooper();
+    }
+
+    /** Press at x, hold holdMs (clock advanced), release. */
+    static void hold(View v, float x, long holdMs) {
+        long t = android.os.SystemClock.uptimeMillis();
+        v.dispatchTouchEvent(android.view.MotionEvent.obtain(
+                t, t, android.view.MotionEvent.ACTION_DOWN, x, 600f, 0));
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(
+                java.time.Duration.ofMillis(holdMs));
+        ShadowLooper.idleMainLooper();
+        long t2 = android.os.SystemClock.uptimeMillis();
+        v.dispatchTouchEvent(android.view.MotionEvent.obtain(
+                t, t2, android.view.MotionEvent.ACTION_UP, x, 600f, 0));
         ShadowLooper.idleMainLooper();
     }
 
@@ -311,8 +335,8 @@ public class RenderTest {
         assertNotNull("first page clamp", findText(a.getWindow().getDecorView(), "1 / 3"));
         swipe(pageArea, 600f, 560f); // tiny touch: ignored
         assertNotNull("small touch ignored", findText(a.getWindow().getDecorView(), "1 / 3"));
-        // CBZ long-press: plain message, no copy
-        pageArea.performLongClick();
+        // CBZ 2-second hold: plain message, no copy (v1.8)
+        hold(pageArea, 600f, 2100);
         ShadowLooper.idleMainLooper();
         String toast = org.robolectric.shadows.ShadowToast.getTextOfLatestToast();
         System.out.println("CBZ LONGPRESS toast=" + toast);
@@ -366,6 +390,198 @@ public class RenderTest {
         assertNotNull(body);
         assertEquals(0x8CFFD54F, body.getHighlightColor());
         System.out.println("SELECTION HIGHLIGHT OK");
+    }
+
+    @Test public void tapSidesAndTwoSecondCopy() throws Exception {
+        Context ctx = RuntimeEnvironment.getApplication();
+        ctx.getSharedPreferences("pathokbondhu", Context.MODE_PRIVATE).edit()
+                .putBoolean("lang_en", false).putInt("theme", 0).commit();
+        List<Books.Book> seeded = seed(ctx);
+        MainActivity a = Robolectric.buildActivity(MainActivity.class)
+                .create().start().resume().visible().get();
+        ShadowLooper.idleMainLooper();
+
+        // --- CBZ page reader: tap sides turn, middle does nothing ---
+        a.openBook(seeded.get(2));
+        for (int i = 0; i < 50; i++) {
+            Thread.sleep(100); ShadowLooper.idleMainLooper();
+            if (findText(a.getWindow().getDecorView(), "1 / 3") != null) break;
+        }
+        View pageArea = findByClass(a.getWindow().getDecorView(), SwipeFrameLayout.class);
+        assertNotNull(pageArea);
+        float w = pageArea.getWidth();
+        assertTrue("page area laid out", w > 300);
+        tap(pageArea, w * 0.9f); // right side = next
+        assertNotNull("tap right -> page 2", findText(a.getWindow().getDecorView(), "2 / 3"));
+        tap(pageArea, w * 0.5f); // middle = nothing
+        assertNotNull("tap middle stays", findText(a.getWindow().getDecorView(), "2 / 3"));
+        tap(pageArea, w * 0.1f); // left side = previous
+        assertNotNull("tap left -> page 1", findText(a.getWindow().getDecorView(), "1 / 3"));
+        tap(pageArea, w * 0.1f); // clamp at first
+        assertNotNull("tap left clamp", findText(a.getWindow().getDecorView(), "1 / 3"));
+        tap(pageArea, w * 0.9f);
+        tap(pageArea, w * 0.9f);
+        assertNotNull("tap right -> page 3", findText(a.getWindow().getDecorView(), "3 / 3"));
+        tap(pageArea, w * 0.9f); // clamp at last
+        assertNotNull("tap right clamp", findText(a.getWindow().getDecorView(), "3 / 3"));
+        tap(pageArea, w * 0.1f);
+        tap(pageArea, w * 0.1f);
+        assertNotNull("back to page 1", findText(a.getWindow().getDecorView(), "1 / 3"));
+
+        // short hold (1s) on right side: no copy message, no page turn
+        org.robolectric.shadows.ShadowToast.reset();
+        hold(pageArea, w * 0.9f, 1000);
+        assertNull("1s hold: no copy toast",
+                org.robolectric.shadows.ShadowToast.getTextOfLatestToast());
+        assertNotNull("1s hold: no page turn", findText(a.getWindow().getDecorView(), "1 / 3"));
+        // full 2s hold: copy message fires; release must not turn page
+        hold(pageArea, w * 0.9f, 2100);
+        String toast = org.robolectric.shadows.ShadowToast.getTextOfLatestToast();
+        System.out.println("CBZ 2S HOLD toast=" + toast);
+        assertNotNull(toast);
+        assertTrue(toast.contains("কপি করা যায় না"));
+        assertNotNull("2s hold release: no page turn",
+                findText(a.getWindow().getDecorView(), "1 / 3"));
+        // hold cancelled by movement: press, move far, wait, release
+        org.robolectric.shadows.ShadowToast.reset();
+        long t = android.os.SystemClock.uptimeMillis();
+        pageArea.dispatchTouchEvent(android.view.MotionEvent.obtain(
+                t, t, android.view.MotionEvent.ACTION_DOWN, w * 0.5f, 600f, 0));
+        pageArea.dispatchTouchEvent(android.view.MotionEvent.obtain(
+                t, t + 100, android.view.MotionEvent.ACTION_MOVE, w * 0.5f + 200, 600f, 0));
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(
+                java.time.Duration.ofMillis(2200));
+        ShadowLooper.idleMainLooper();
+        assertNull("moved hold: no copy toast",
+                org.robolectric.shadows.ShadowToast.getTextOfLatestToast());
+        pageArea.dispatchTouchEvent(android.view.MotionEvent.obtain(
+                t, android.os.SystemClock.uptimeMillis(),
+                android.view.MotionEvent.ACTION_CANCEL, w * 0.5f + 200, 600f, 0));
+        ShadowLooper.idleMainLooper();
+        System.out.println("TAP+HOLD CBZ OK");
+
+        // --- text reader gesture timing with a recording child ---
+        final java.util.List<Integer> childActions = new ArrayList<>();
+        final int[] tapDir = {0};
+        final boolean[] suppressTap = {false};
+        SwipeScrollView unit = new SwipeScrollView(ctx);
+        View recorder = new View(ctx) {
+            @Override public boolean onTouchEvent(android.view.MotionEvent ev) {
+                childActions.add(ev.getActionMasked());
+                return true;
+            }
+        };
+        recorder.setMinimumHeight(3000);
+        recorder.setLayoutParams(new android.widget.ScrollView.LayoutParams(1080, 3000));
+        unit.addView(recorder);
+        unit.setSwipeListener(dir -> {}, 150);
+        unit.setTapListener(dir -> tapDir[0] = dir);
+        unit.setTouchDownListener(() -> suppressTap[0]);
+        unit.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY));
+        unit.layout(0, 0, 1080, 800);
+        // 1s hold in middle: child never sees the touch (no selection popup)
+        hold(unit, 540f, 1000);
+        assertTrue("1s text hold: child untouched", childActions.isEmpty());
+        assertEquals("1s text hold: no tap", 0, tapDir[0]);
+        // 2.2s hold: touch handed over so system selection can start
+        long t3 = android.os.SystemClock.uptimeMillis();
+        unit.dispatchTouchEvent(android.view.MotionEvent.obtain(
+                t3, t3, android.view.MotionEvent.ACTION_DOWN, 540f, 600f, 0));
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(
+                java.time.Duration.ofMillis(1000));
+        ShadowLooper.idleMainLooper();
+        assertTrue("still held back at 1s", childActions.isEmpty());
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(
+                java.time.Duration.ofMillis(1200));
+        ShadowLooper.idleMainLooper();
+        assertFalse("handed over by 2.2s for selection", childActions.isEmpty());
+        assertEquals(android.view.MotionEvent.ACTION_DOWN,
+                (int) childActions.get(0));
+        unit.dispatchTouchEvent(android.view.MotionEvent.obtain(
+                t3, android.os.SystemClock.uptimeMillis(),
+                android.view.MotionEvent.ACTION_UP, 540f, 600f, 0));
+        ShadowLooper.idleMainLooper();
+        assertEquals("hold release: no tap turn", 0, tapDir[0]);
+        // tap zones on text view
+        childActions.clear();
+        tap(unit, 100f);
+        assertEquals("text tap left = prev", -1, tapDir[0]);
+        tap(unit, 980f);
+        assertEquals("text tap right = next", 1, tapDir[0]);
+        tapDir[0] = 0;
+        tap(unit, 540f);
+        assertEquals("text tap middle = nothing", 0, tapDir[0]);
+        assertTrue("taps never reach child", childActions.isEmpty());
+        // auto-scroll stop tap: suppressed, no turn
+        suppressTap[0] = true;
+        tap(unit, 980f);
+        assertEquals("auto-scroll tap: no turn", 0, tapDir[0]);
+        suppressTap[0] = false;
+        System.out.println("TEXT GESTURE UNIT OK");
+
+        // --- text reader in activity: tap turns screenful, auto-scroll tap stops ---
+        Books.Book longBook = new Books.Book();
+        longBook.id = "long3"; longBook.title = "লম্বা বই"; longBook.author = "";
+        longBook.type = "txt"; longBook.file = "long3.txt";
+        longBook.lastOpened = System.currentTimeMillis(); longBook.added = longBook.lastOpened;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 400; i++)
+            sb.append("পাঠকবন্ধুতে বই পড়া সহজ, লাইন ").append(i).append("\n\n");
+        try (FileOutputStream fos = new FileOutputStream(
+                new File(Books.booksDir(ctx), longBook.file))) {
+            fos.write(sb.toString().getBytes("UTF-8"));
+        }
+        List<Books.Book> all = new ArrayList<>(seeded);
+        all.add(longBook);
+        Books.save(ctx, all);
+        a.openBook(longBook);
+        for (int i = 0; i < 50; i++) {
+            Thread.sleep(100); ShadowLooper.idleMainLooper();
+            if (findText(a.getWindow().getDecorView(), "পাঠকবন্ধুতে") != null) break;
+        }
+        View scroll = findByClass(a.getWindow().getDecorView(), SwipeScrollView.class);
+        assertNotNull(scroll);
+        android.widget.ScrollView sv = (android.widget.ScrollView) scroll;
+        float sw = scroll.getWidth();
+        assertEquals(0, sv.getScrollY());
+        tap(scroll, sw * 0.5f); // middle: nothing
+        assertEquals("text middle tap stays", 0, sv.getScrollY());
+        tap(scroll, sw * 0.9f); // right: one screenful down
+        for (int i = 0; i < 60 && sv.getScrollY() == 0; i++) {
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(
+                    java.time.Duration.ofMillis(100));
+            ShadowLooper.idleMainLooper();
+            Thread.sleep(20);
+        }
+        int afterTap = sv.getScrollY();
+        System.out.println("TEXT TAP scrollY=" + afterTap);
+        assertTrue("tap right scrolls text down", afterTap > 0);
+        tap(scroll, sw * 0.1f); // left: back up
+        for (int i = 0; i < 60 && sv.getScrollY() >= afterTap; i++) {
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(
+                    java.time.Duration.ofMillis(100));
+            ShadowLooper.idleMainLooper();
+            Thread.sleep(20);
+        }
+        assertTrue("tap left scrolls text up", sv.getScrollY() < afterTap);
+        // auto-scroll: tap stops it without also turning a page
+        a.startAutoScroll();
+        ShadowLooper.idleMainLooper();
+        assertTrue("auto-scroll running", a.autoScrolling);
+        int beforeStopTap = sv.getScrollY();
+        tap(scroll, sw * 0.9f);
+        assertFalse("tap stops auto-scroll", a.autoScrolling);
+        for (int i = 0; i < 10; i++) {
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(
+                    java.time.Duration.ofMillis(100));
+            ShadowLooper.idleMainLooper();
+        }
+        System.out.println("AUTOSCROLL TAP scrollY before=" + beforeStopTap
+                + " after=" + sv.getScrollY());
+        assertTrue("auto-scroll tap does not turn page",
+                sv.getScrollY() - beforeStopTap < sv.getHeight() / 2);
+        System.out.println("TAP+HOLD TEXT OK");
     }
 
     @Test public void readerToolsBrightnessAutoScrollStats() throws Exception {
