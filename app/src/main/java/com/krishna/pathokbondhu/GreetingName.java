@@ -65,20 +65,26 @@ public final class GreetingName {
         return s.equals(LEGACY_EN) || s.equals(LEGACY_BN);
     }
 
-    /** Time-of-day greeting, with the name when there is one. */
+    /**
+     * Time-of-day greeting, with the name when there is one.
+     * Bands (v1.9, as Krishna specified): 22-05 night, 05-12 morning,
+     * 12-16 দুপুর / afternoon, 16-17 বিকাল / afternoon (English has no
+     * separate বিকাল greeting), 17-22 evening.
+     */
     public static String greeting(int hour, boolean en,
                                   boolean legacy, String stored) {
         String base;
         if (en) {
-            if (hour < 12) base = "Good morning";
+            if (hour >= 22 || hour < 5) base = "Good night";
+            else if (hour < 12) base = "Good morning";
             else if (hour < 17) base = "Good afternoon";
             else base = "Good evening";
         } else {
-            if (hour < 12) base = "শুভ সকাল";
-            else if (hour < 15) base = "শুভ দুপুর";
-            else if (hour < 18) base = "শুভ বিকেল";
-            else if (hour < 21) base = "শুভ সন্ধ্যা";
-            else base = "শুভ রাত্রি";
+            if (hour >= 22 || hour < 5) base = "শুভ রাত্রি";
+            else if (hour < 12) base = "শুভ সকাল";
+            else if (hour < 16) base = "শুভ দুপুর";
+            else if (hour < 17) base = "শুভ বিকাল";
+            else base = "শুভ সন্ধ্যা";
         }
         String name = displayName(legacy, stored, en);
         return name.isEmpty() ? base : base + ", " + name;

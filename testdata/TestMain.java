@@ -531,18 +531,51 @@ public class TestMain {
         // seeded upgrade on later opens stays legacy, still no prompt
         GreetingName.Decision up2 = GreetingName.decide(true, true, true);
         check("name upgrade seeded stays", !up2.prompt && up2.legacy, "");
-        // legacy greeting per language, all time bands as before
+        // legacy greeting per language, v1.9 time bands
         check("name legacy greeting bn/en",
                 GreetingName.greeting(9, false, true, "").equals("শুভ সকাল, কৃষ্ণ")
                         && GreetingName.greeting(13, false, true, "").equals("শুভ দুপুর, কৃষ্ণ")
-                        && GreetingName.greeting(16, false, true, "").equals("শুভ বিকেল, কৃষ্ণ")
+                        && GreetingName.greeting(16, false, true, "").equals("শুভ বিকাল, কৃষ্ণ")
                         && GreetingName.greeting(19, false, true, "").equals("শুভ সন্ধ্যা, কৃষ্ণ")
                         && GreetingName.greeting(23, false, true, "").equals("শুভ রাত্রি, কৃষ্ণ")
+                        && GreetingName.greeting(0, false, true, "").equals("শুভ রাত্রি, কৃষ্ণ")
                         && GreetingName.greeting(9, true, true, "").equals("Good morning, Krishna")
                         && GreetingName.greeting(13, true, true, "").equals("Good afternoon, Krishna")
+                        && GreetingName.greeting(16, true, true, "").equals("Good afternoon, Krishna")
                         && GreetingName.greeting(19, true, true, "").equals("Good evening, Krishna")
-                        && GreetingName.greeting(23, true, true, "").equals("Good evening, Krishna"),
+                        && GreetingName.greeting(23, true, true, "").equals("Good night, Krishna")
+                        && GreetingName.greeting(0, true, true, "").equals("Good night, Krishna"),
                 GreetingName.greeting(19, false, true, ""));
+        // v1.9 band boundaries: 21:59/22:00, 04:59/05:00, 11:59/12:00,
+        // 15:59/16:00, 16:59/17:00 (hour granularity), BN+EN, with/without name
+        check("greeting band boundaries bn",
+                GreetingName.greeting(21, false, false, "").equals("শুভ সন্ধ্যা")
+                        && GreetingName.greeting(22, false, false, "").equals("শুভ রাত্রি")
+                        && GreetingName.greeting(4, false, false, "").equals("শুভ রাত্রি")
+                        && GreetingName.greeting(5, false, false, "").equals("শুভ সকাল")
+                        && GreetingName.greeting(11, false, false, "").equals("শুভ সকাল")
+                        && GreetingName.greeting(12, false, false, "").equals("শুভ দুপুর")
+                        && GreetingName.greeting(15, false, false, "").equals("শুভ দুপুর")
+                        && GreetingName.greeting(16, false, false, "").equals("শুভ বিকাল")
+                        && GreetingName.greeting(17, false, false, "").equals("শুভ সন্ধ্যা"),
+                GreetingName.greeting(0, false, false, ""));
+        check("greeting band boundaries en",
+                GreetingName.greeting(21, true, false, "").equals("Good evening")
+                        && GreetingName.greeting(22, true, false, "").equals("Good night")
+                        && GreetingName.greeting(4, true, false, "").equals("Good night")
+                        && GreetingName.greeting(5, true, false, "").equals("Good morning")
+                        && GreetingName.greeting(11, true, false, "").equals("Good morning")
+                        && GreetingName.greeting(12, true, false, "").equals("Good afternoon")
+                        && GreetingName.greeting(15, true, false, "").equals("Good afternoon")
+                        && GreetingName.greeting(16, true, false, "").equals("Good afternoon")
+                        && GreetingName.greeting(17, true, false, "").equals("Good evening"),
+                GreetingName.greeting(0, true, false, ""));
+        check("greeting band boundaries with name",
+                GreetingName.greeting(0, false, false, "রহিম").equals("শুভ রাত্রি, রহিম")
+                        && GreetingName.greeting(16, false, false, "রহিম").equals("শুভ বিকাল, রহিম")
+                        && GreetingName.greeting(0, true, false, "Priya").equals("Good night, Priya")
+                        && GreetingName.greeting(16, true, false, "Priya").equals("Good afternoon, Priya"),
+                "");
         // typed name stored as typed, used in both languages
         check("name typed greeting bn/en",
                 GreetingName.greeting(19, false, false, "রহিম").equals("শুভ সন্ধ্যা, রহিম")
