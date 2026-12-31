@@ -29,7 +29,10 @@ public final class Books {
         public long lastOpened = 0;
         public long added = 0;
         public boolean fav = false;
-        public String source = "";        // "", "wikisource", "gutenberg"
+        public String source = "";        // "", "wikisource", "gutenberg", "scan"
+        public String originPath = "";    // scanned/manual origin file (dedupe)
+        public String originName = "";
+        public long originSize = 0;
         public List<int[]> bookmarks = new ArrayList<>(); // [pos] pos=scrollY or page
         public List<String> bookmarkLabels = new ArrayList<>();
 
@@ -39,7 +42,8 @@ public final class Books {
             o.put("type", type); o.put("file", file); o.put("progress", progress);
             o.put("scrollY", scrollY); o.put("page", page); o.put("pageCount", pageCount);
             o.put("lastOpened", lastOpened); o.put("added", added); o.put("fav", fav);
-            o.put("source", source);
+            o.put("source", source); o.put("originPath", originPath);
+            o.put("originName", originName); o.put("originSize", originSize);
             JSONArray bm = new JSONArray();
             for (int i = 0; i < bookmarks.size(); i++) {
                 JSONObject b = new JSONObject();
@@ -60,6 +64,9 @@ public final class Books {
             b.pageCount = o.optInt("pageCount", 0);
             b.lastOpened = o.optLong("lastOpened", 0); b.added = o.optLong("added", 0);
             b.fav = o.optBoolean("fav", false); b.source = o.optString("source", "");
+            b.originPath = o.optString("originPath", "");
+            b.originName = o.optString("originName", "");
+            b.originSize = o.optLong("originSize", 0);
             JSONArray bm = o.optJSONArray("bookmarks");
             if (bm != null) for (int i = 0; i < bm.length(); i++) {
                 JSONObject x = bm.optJSONObject(i);

@@ -24,7 +24,7 @@ import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34, qualifiers = "w412dp-h915dp-xxhdpi",
-        manifest = "/home/hatch/workspace/book-app/.build/build2/AndroidManifest.xml",
+        manifest = "/home/hatch/workspace/book-app/.build/build3/AndroidManifest.xml",
         resourceDir = "/home/hatch/workspace/book-app/app/src/main/res")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class RenderTest {
@@ -129,6 +129,16 @@ public class RenderTest {
                 assertNotNull(findText(a.getWindow().getDecorView(), "গল্পগুচ্ছ"));
                 assertNotNull(findText(a.getWindow().getDecorView(), "38%"));
                 break;
+            case "scan":
+                a.scanning = true; a.scanFound = 12; a.scanAdded = 8;
+                a.scanFoundList.add(new String[]{"থাংলিয়ানা", "epub", "added"});
+                a.scanFoundList.add(new String[]{"গল্পগুচ্ছ", "epub", "exists"});
+                a.show(MainActivity.SCREEN_HOME);
+                ShadowLooper.idleMainLooper();
+                assertNotNull("scan progress missing", findText(
+                        a.getWindow().getDecorView(), "স্ক্যান চলছে"));
+                assertNotNull(findText(a.getWindow().getDecorView(), "যোগ হয়েছে"));
+                break;
             case "online":
                 a.show(MainActivity.SCREEN_ONLINE);
                 ShadowLooper.idleMainLooper();
@@ -139,7 +149,9 @@ public class RenderTest {
                 a.show(MainActivity.SCREEN_SETTINGS);
                 ShadowLooper.idleMainLooper();
                 assertNotNull(findText(a.getWindow().getDecorView(), "Developed by Krishna Dhar"));
-                assertNotNull(findText(a.getWindow().getDecorView(), "1.1"));
+                assertNotNull(findText(a.getWindow().getDecorView(), "1.2"));
+                assertNotNull("autoscan toggle missing", findText(
+                        a.getWindow().getDecorView(), en ? "Auto scan" : "অটো স্ক্যান"));
                 break;
             case "reader":
                 a.openBook(seeded.get(0));
@@ -170,6 +182,8 @@ public class RenderTest {
                 assertNotNull(findText(decor, en ? "My books" : "আমার বই"));
                 assertNotNull(findText(decor, en ? "Online library" : "অনলাইন লাইব্রেরি"));
                 assertNotNull(findText(decor, "গল্পগুচ্ছ"));
+                assertNotNull("scan card missing", findText(decor,
+                        en ? "Find all books" : "ফোনের সব বই"));
         }
         // wait for background cover generation, then re-show so covers load
         for (int i = 0; i < 60; i++) {
@@ -196,7 +210,7 @@ public class RenderTest {
             int scr = screenName.equals("library") ? MainActivity.SCREEN_LIBRARY
                     : screenName.equals("online") ? MainActivity.SCREEN_ONLINE
                     : screenName.equals("settings") ? MainActivity.SCREEN_SETTINGS
-                    : MainActivity.SCREEN_HOME;
+                    : MainActivity.SCREEN_HOME; // scan state re-shows home too
             a.show(scr);
             Thread.sleep(600);
             ShadowLooper.idleMainLooper();

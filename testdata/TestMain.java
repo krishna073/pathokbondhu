@@ -1,4 +1,5 @@
 import com.krishna.pathokbondhu.Extract;
+import com.krishna.pathokbondhu.Scan;
 import com.krishna.pathokbondhu.UpdateCheck;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
@@ -10,6 +11,19 @@ public class TestMain {
     static void check(String name, boolean ok, String detail) {
         if (ok) { pass++; System.out.println("PASS " + name); }
         else { fail++; System.out.println("FAIL " + name + " :: " + detail); }
+    }
+    static void writeSized(File f, int size) throws Exception {
+        f.getParentFile().mkdirs();
+        try (java.io.FileOutputStream o = new java.io.FileOutputStream(f)) {
+            o.write(new byte[size]);
+        }
+    }
+    static void deleteTree(File f) {
+        if (f.isDirectory()) {
+            File[] kids = f.listFiles();
+            if (kids != null) for (File k : kids) deleteTree(k);
+        }
+        f.delete();
     }
     public static void main(String[] args) throws Exception {
         File dir = new File(args[0]);
@@ -93,6 +107,50 @@ public class TestMain {
         }
         check("epub inline image block", imgBlocks == 1, "images=" + imgBlocks);
         check("epub blocks text", blockText, "");
+
+        // v1.2 auto-scan walker
+        File scanRoot = new File(dir, "scan-tree");
+        deleteTree(scanRoot);
+        writeSized(new File(scanRoot, "Download/book1.pdf"), 20000);
+        writeSized(new File(scanRoot, "Download/sub/book2.epub"), 20000);
+        writeSized(new File(scanRoot, "Documents/small.txt"), 50);
+        writeSized(new File(scanRoot, "Download/junk.pdf"), 100);
+        writeSized(new File(scanRoot, "Download/photo.jpg"), 50000);
+        writeSized(new File(scanRoot, "Download/skip.azw3"), 50000);
+        writeSized(new File(scanRoot, ".hidden/secret.pdf"), 20000);
+        writeSized(new File(scanRoot, "Android/data/x/book3.pdf"), 20000);
+        writeSized(new File(scanRoot, "Download/.thumbnails/t.pdf"), 20000);
+        writeSized(new File(scanRoot, "Books/deep/a/b/c/book4.cbz"), 20000);
+        java.util.Set<String> ignored = new java.util.HashSet<>();
+        ignored.add(new File(scanRoot, "Download/sub/book2.epub").getAbsolutePath());
+        List<File> found = Scan.findBooks(
+                java.util.Collections.singletonList(scanRoot), ignored, null);
+        java.util.Set<String> names = new java.util.HashSet<>();
+        for (File f : found) names.add(f.getName());
+        check("scan finds nested books", names.contains("book1.pdf")
+                && names.contains("book4.cbz") && names.contains("small.txt"), names.toString());
+        check("scan skips junk/unsupported", !names.contains("junk.pdf")
+                && !names.contains("photo.jpg") && !names.contains("skip.azw3"), names.toString());
+        check("scan skips hidden/android/thumbs", !names.contains("secret.pdf")
+                && !names.contains("book3.pdf") && !names.contains("t.pdf"), names.toString());
+        check("scan ignore list", !names.contains("book2.epub"), names.toString());
+        // dedupe across overlapping roots + cancel
+        List<File> twice = Scan.findBooks(java.util.Arrays.asList(
+                new File(scanRoot, "Download"), scanRoot),
+                new java.util.HashSet<>(), null);
+        java.util.Set<String> paths = new java.util.HashSet<>();
+        for (File f : twice) paths.add(f.getAbsolutePath());
+        check("scan dedupe overlapping roots", paths.size() == twice.size(),
+                twice.size() + " vs " + paths.size());
+        List<File> cancelled = Scan.findBooks(
+                java.util.Collections.singletonList(scanRoot),
+                new java.util.HashSet<>(), (f, n) -> false);
+        check("scan cancellable", cancelled.size() == 1, "n=" + cancelled.size());
+        check("scan dedupe key name+size",
+                Scan.dedupeKey("গল্পগুচ্ছ.EPUB", 123).equals(Scan.dedupeKey("গল্পগুচ্ছ.epub", 123))
+                && !Scan.dedupeKey("a.pdf", 1).equals(Scan.dedupeKey("a.pdf", 2)), "");
+        check("scan ext normalize", Scan.extOf("x.HTM").equals("html")
+                && Scan.extOf("noext").equals(""), "");
 
         System.out.println("RESULT pass=" + pass + " fail=" + fail);
         if (fail > 0) System.exit(1);

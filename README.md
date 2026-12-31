@@ -18,6 +18,12 @@ books, and free books online, in one place.
   পাতায় দেখায়। The library shows each book's own cover (PDF first page,
   embedded EPUB/CBZ/FB2/MOBI/DOCX cover), with a generated title cover as
   fallback; EPUB inline images show while reading.
+- **অটো স্ক্যান / Auto scan** (v1.2) — অ্যাপ নিজেই ফোনের Download,
+  Documents আর Books ফোল্ডার খুঁজে সব বই লাইব্রেরিতে নিয়ে আসে (একবার
+  "সব ফাইলের অনুমতি" দিতে হয়)। The app finds book files on the phone
+  by itself (one-time "All files access" permission) — no duplicates.
+- **নতুন লোগো / New logo** (v1.2) — কালো-সোনালি প্রিমিয়াম আইকন।
+  Black-gold premium icon.
 - **খোঁজা / Search** (v1.1) — নাম বা লেখক দিয়ে লাইব্রেরিতে বই খোঁজা।
   Search the library by title or author.
 - **সব ধরনের ফরম্যাট / All common formats** — PDF, EPUB, TXT, FB2, HTML,

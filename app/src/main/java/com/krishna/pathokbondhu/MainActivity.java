@@ -1,20 +1,25 @@
 package com.krishna.pathokbondhu;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.graphics.pdf.PdfRenderer;
 import android.provider.OpenableColumns;
+import android.provider.Settings;
 import android.text.Editable;
 import android.text.TextUtils;
 import android.text.TextWatcher;
@@ -41,7 +46,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * পাঠকবন্ধু / PathokBondhu v1.1 — book reader with real covers.
+ * পাঠকবন্ধু / PathokBondhu v1.2 — real covers, black-gold logo, auto-scan.
  * Own PDF/EPUB/TXT + free online books (Bangla Wikisource, Gutenberg).
  * Plain Android views, no dependencies. Three themes, বাংলা | EN.
  */
@@ -93,6 +98,16 @@ public class MainActivity extends Activity {
     private ImageView pdfImage;
     private TextView pdfPageLabel;
 
+    // auto-scan state (package-private for render tests)
+    boolean scanning = false;
+    volatile boolean scanCancel = false;
+    int scanFound = 0, scanAdded = 0;
+    String scanDoneMsg = "";
+    final List<String[]> scanFoundList = new ArrayList<>(); // title,type,added|exists
+    private boolean awaitingScanPerm = false;
+    private TextView scanStatusView;
+    private View scanBarFill;
+
     private Pal pal() { return THEMES[theme()]; }
     private int theme() {
         int t = prefs.getInt("theme", 0);
@@ -110,6 +125,20 @@ public class MainActivity extends Activity {
         Covers.ensureAll(this, books, null);
         show(SCREEN_HOME);
         checkUpdate(false);
+        // auto-scan on open (only if permission already granted; never nag)
+        if (prefs.getBoolean("autoscan", true) && hasScanPerm()) {
+            ui.postDelayed(() -> startScan(false), 800);
+        }
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (awaitingScanPerm) {
+            awaitingScanPerm = false;
+            if (hasScanPerm()) startScan(true);
+            else if (screen == SCREEN_HOME || screen == SCREEN_LIBRARY
+                    || screen == SCREEN_SETTINGS) show(screen);
+        }
     }
 
     @Override protected void onPause() {
@@ -475,6 +504,7 @@ public class MainActivity extends Activity {
             fillGrid(gridBox, Books.filter(sortedBooks(), q));
         }));
         content.addView(spacer(16));
+        content.addView(scanCard());
 
         List<Books.Book> recent = Books.recent(books, 10);
         // পড়া চালিয়ে যান (continue reading)
@@ -660,6 +690,290 @@ public class MainActivity extends Activity {
         return item;
     }
 
+    // ---------- auto scan ----------
+    private TextView goldButton(String s, View.OnClickListener click) {
+        TextView b = tv(s, 16, 0xFF201604, true);
+        b.setGravity(Gravity.CENTER);
+        b.setPadding(dp(20), dp(13), dp(20), dp(13));
+        b.setBackground(rounded(0xFFD4AF37, 0, 999));
+        b.setOnClickListener(click);
+        return b;
+    }
+
+    boolean hasScanPerm() {
+        try {
+            if (Build.VERSION.SDK_INT >= 30) return Environment.isExternalStorageManager();
+            return checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
+                    == PackageManager.PERMISSION_GRANTED;
+        } catch (Exception e) { return false; }
+    }
+
+    private void requestScanPerm() {
+        new AlertDialog.Builder(this)
+                .setTitle(t("ফোনের বই খুঁজতে অনুমতি লাগবে", "Permission to find your books"))
+                .setMessage(t("অ্যাপটা ফোনের Download, Documents আর Books ফোল্ডারে বইয়ের ফাইল খুঁজে লাইব্রেরিতে নিয়ে আসবে। "
+                                + "এর জন্য পরের পাতায় \"সব ফাইলের অনুমতি\" চালু করে দাও। অনুমতি না দিলেও অ্যাপ আগের মতোই চলবে, "
+                                + "শুধু নিজে বই যোগ করতে হবে।",
+                        "The app will look for book files in your Download, Documents and Books folders "
+                                + "and bring them into the library. On the next screen, turn on \"All files access\". "
+                                + "Without it the app still works as before — you just add books yourself."))
+                .setNegativeButton(t("পরে", "Later"), null)
+                .setPositiveButton(t("অনুমতি দিন", "Allow"), (d, w) -> {
+                    awaitingScanPerm = true;
+                    try {
+                        if (Build.VERSION.SDK_INT >= 30) {
+                            Intent i = new Intent(
+                                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                    Uri.parse("package:" + getPackageName()));
+                            startActivity(i);
+                        } else {
+                            requestPermissions(new String[]{
+                                    Manifest.permission.READ_EXTERNAL_STORAGE}, 42);
+                        }
+                    } catch (Exception e) {
+                        try {
+                            startActivity(new Intent(
+                                    Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                        } catch (Exception e2) { awaitingScanPerm = false; }
+                    }
+                })
+                .show();
+    }
+
+    @Override public void onRequestPermissionsResult(int req, String[] perms, int[] res) {
+        super.onRequestPermissionsResult(req, perms, res);
+        if (req == 42) {
+            awaitingScanPerm = false;
+            if (hasScanPerm()) startScan(true);
+        }
+    }
+
+    private View scanCard() {
+        Pal p = pal();
+        LinearLayout c = card();
+        c.setBackground(rounded(p.card, 0xFFD4AF37, 20));
+        TextView title = tv(t("ফোনের সব বই নিজে খুঁজে আনবো",
+                "Find all books on my phone"), 19, p.ink, true);
+        title.setGravity(Gravity.CENTER);
+        c.addView(title);
+        c.addView(spacer(6));
+        TextView sub = tv(t("Download, Documents আর Books ফোল্ডারে\nPDF · EPUB · MOBI · FB2 · CBZ সহ সব বই",
+                "In Download, Documents and Books folders\nPDF · EPUB · MOBI · FB2 · CBZ and more"),
+                14, p.mut, false);
+        sub.setGravity(Gravity.CENTER);
+        c.addView(sub);
+        c.addView(spacer(14));
+        if (scanning) {
+            TextView st = tv(scanStatusText(), 15, p.ink, true);
+            st.setGravity(Gravity.CENTER);
+            scanStatusView = st;
+            c.addView(st);
+            c.addView(spacer(10));
+            FrameLayout bar = new FrameLayout(this);
+            bar.setBackground(rounded(p.line, 0, 999));
+            View fill = new View(this);
+            fill.setBackground(rounded(0xFF38BDF8, 0, 999));
+            scanBarFill = fill;
+            bar.addView(fill, new FrameLayout.LayoutParams(dp(120), dp(8)));
+            c.addView(bar, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(8)));
+            c.addView(spacer(12));
+            LinearLayout btnRow = row();
+            btnRow.setGravity(Gravity.CENTER);
+            btnRow.addView(pillButton(t("বাতিল", "Cancel"), false,
+                    v -> { scanCancel = true; }));
+            c.addView(btnRow);
+        } else if (!hasScanPerm()) {
+            LinearLayout btnRow = row();
+            btnRow.setGravity(Gravity.CENTER);
+            btnRow.addView(goldButton(t("অনুমতি দিন", "Allow"),
+                    v -> requestScanPerm()));
+            c.addView(btnRow);
+        } else {
+            LinearLayout btnRow = row();
+            btnRow.setGravity(Gravity.CENTER);
+            btnRow.addView(goldButton(t("এখনই স্ক্যান করুন", "Scan now"),
+                    v -> startScan(true)));
+            c.addView(btnRow);
+            if (!scanDoneMsg.isEmpty()) {
+                c.addView(spacer(10));
+                TextView done = tv(scanDoneMsg, 14, p.mut, false);
+                done.setGravity(Gravity.CENTER);
+                c.addView(done);
+            }
+        }
+        if (!scanFoundList.isEmpty()) {
+            c.addView(spacer(14));
+            c.addView(tv(t("পাওয়া বই", "Found books"), 16, p.ink, true));
+            for (String[] rowData : scanFoundList) {
+                LinearLayout r = row();
+                r.setPadding(0, dp(7), 0, dp(7));
+                TextView name = tv(rowData[0], 15, p.ink, true);
+                name.setMaxLines(1);
+                name.setEllipsize(TextUtils.TruncateAt.END);
+                r.addView(name, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT));
+                ((LinearLayout.LayoutParams) name.getLayoutParams()).weight = 1;
+                boolean added = rowData[2].equals("added");
+                r.addView(tv(rowData[1].toUpperCase() + " · "
+                                + (added ? t("যোগ হয়েছে", "Added")
+                                         : t("আগেই আছে", "Already here")),
+                        13, added ? 0xFF22C55E : p.mut, false));
+                c.addView(r);
+            }
+        }
+        return c;
+    }
+
+    private String scanStatusText() {
+        return t("স্ক্যান চলছে… " + scanFound + "টা বই পাওয়া গেছে · "
+                        + scanAdded + "টা যোগ হয়েছে",
+                "Scanning… " + scanFound + " books found · " + scanAdded + " added");
+    }
+
+    private void updateScanViews() {
+        if (scanStatusView != null) scanStatusView.setText(scanStatusText());
+        if (scanBarFill != null && scanBarFill.getParent() instanceof View) {
+            View bar = (View) scanBarFill.getParent();
+            int w = bar.getWidth();
+            if (w > 0) {
+                double frac = scanFound == 0 ? 0.08
+                        : Math.min(0.95, 0.15 + scanFound * 0.02);
+                scanBarFill.setLayoutParams(
+                        new FrameLayout.LayoutParams((int) (w * frac), dp(8)));
+            }
+        }
+    }
+
+    void startScan(final boolean manual) {
+        if (scanning) return;
+        if (!hasScanPerm()) {
+            if (manual) requestScanPerm();
+            return;
+        }
+        scanning = true;
+        scanCancel = false;
+        scanFound = 0;
+        scanAdded = 0;
+        scanDoneMsg = "";
+        scanFoundList.clear();
+        if (manual && (screen == SCREEN_HOME || screen == SCREEN_LIBRARY)) show(screen);
+        new Thread(() -> {
+            try { runScan(); } catch (Exception ignored) {}
+            scanning = false;
+            ui.post(() -> {
+                if (scanAdded > 0) {
+                    scanDoneMsg = t("নতুন " + scanAdded + "টা বই যোগ হয়েছে।",
+                            scanAdded + " new books added.");
+                    toast(scanDoneMsg);
+                } else if (manual) {
+                    scanDoneMsg = scanFound == 0
+                            ? t("কোনো বই পাওয়া যায়নি।", "No books found.")
+                            : t("সব বই আগেই লাইব্রেরিতে আছে।",
+                                "All books are already in the library.");
+                    toast(scanDoneMsg);
+                }
+                if (screen == SCREEN_HOME || screen == SCREEN_LIBRARY
+                        || screen == SCREEN_SETTINGS) show(screen);
+            });
+        }).start();
+    }
+
+    private void runScan() {
+        File root = Environment.getExternalStorageDirectory();
+        List<File> roots = new ArrayList<>();
+        for (String name : new String[]{"Download", "Downloads", "Documents",
+                "Books", "eBooks", "Book", "EPUB", "MoonReader"}) {
+            File d = new File(root, name);
+            if (d.isDirectory()) roots.add(d);
+        }
+        roots.add(root); // broader scan; walker de-dupes paths
+        java.util.Set<String> ignored = new java.util.HashSet<>(
+                prefs.getStringSet("scan_ignored", new java.util.HashSet<>()));
+
+        // dedupe maps from current library (incl. manually added books)
+        final java.util.Map<String, Books.Book> byPath = new java.util.HashMap<>();
+        final java.util.Map<String, Books.Book> byKey = new java.util.HashMap<>();
+        synchronized (books) {
+            for (Books.Book b : books) {
+                if (!b.originPath.isEmpty()) byPath.put(b.originPath, b);
+                long size = b.originSize > 0 ? b.originSize
+                        : new File(Books.booksDir(this), b.file).length();
+                String nm = !b.originName.isEmpty() ? b.originName
+                        : b.title + "." + b.type;
+                if (size > 0) byKey.put(Scan.dedupeKey(nm, size), b);
+            }
+        }
+
+        Scan.findBooks(roots, ignored, (file, foundSoFar) -> {
+            if (scanCancel) return false;
+            scanFound++;
+            try {
+                String path = file.getAbsolutePath();
+                Books.Book dup = byPath.get(path);
+                if (dup == null)
+                    dup = byKey.get(Scan.dedupeKey(file.getName(), file.length()));
+                if (dup != null) {
+                    if (dup.originPath.isEmpty()) {
+                        dup.originPath = path;
+                        dup.originName = file.getName();
+                        dup.originSize = file.length();
+                        byPath.put(path, dup);
+                        synchronized (books) { Books.save(this, books); }
+                    }
+                    addFoundRow(dup.title, dup.type, "exists");
+                } else {
+                    Books.Book b = importScanned(file);
+                    if (b != null) {
+                        synchronized (books) {
+                            books.add(0, b);
+                            Books.save(this, books);
+                        }
+                        byPath.put(path, b);
+                        byKey.put(Scan.dedupeKey(file.getName(), file.length()), b);
+                        scanAdded++;
+                        addFoundRow(b.title, b.type, "added");
+                        Covers.ensureAll(this,
+                                java.util.Collections.singletonList(b), null);
+                    }
+                }
+            } catch (Exception ignored2) {}
+            ui.post(this::updateScanViews);
+            return !scanCancel;
+        });
+    }
+
+    private void addFoundRow(String title, String type, String status) {
+        synchronized (scanFoundList) {
+            scanFoundList.add(0, new String[]{title, type, status});
+            while (scanFoundList.size() > 6)
+                scanFoundList.remove(scanFoundList.size() - 1);
+        }
+    }
+
+    private Books.Book importScanned(File file) throws Exception {
+        String ext = Scan.extOf(file.getName());
+        Books.Book b = new Books.Book();
+        b.id = Books.newId();
+        b.type = ext;
+        b.file = b.id + "." + ext;
+        b.added = System.currentTimeMillis();
+        b.source = "scan";
+        b.originPath = file.getAbsolutePath();
+        b.originName = file.getName();
+        b.originSize = file.length();
+        File dest = new File(Books.booksDir(this), b.file);
+        try (InputStream in = new java.io.FileInputStream(file);
+             OutputStream out = new FileOutputStream(dest)) {
+            byte[] buf = new byte[32768];
+            int n;
+            while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+        }
+        b.title = file.getName().replaceAll("(?i)\\.[a-z0-9]+$", "");
+        Extract.Meta meta = Extract.metaFor(dest, ext);
+        if (!meta.title.isEmpty()) b.title = meta.title;
+        b.author = meta.author;
+        return b;
+    }
+
     // ---------- library ----------
     private View bookRow(Books.Book b, boolean withActions) {
         Pal p = pal();
@@ -723,6 +1037,12 @@ public class MainActivity extends Activity {
                 .setPositiveButton(t("হ্যাঁ, মোছো", "Yes, delete"), (d, w) -> {
                     new File(Books.booksDir(this), b.file).delete();
                     Covers.deleteCover(this, b);
+                    if (!b.originPath.isEmpty()) {
+                        java.util.Set<String> ig = new java.util.HashSet<>(
+                                prefs.getStringSet("scan_ignored", new java.util.HashSet<>()));
+                        ig.add(b.originPath);
+                        prefs.edit().putStringSet("scan_ignored", ig).apply();
+                    }
                     books.remove(b);
                     Books.save(this, books);
                     show(screen);
@@ -744,6 +1064,7 @@ public class MainActivity extends Activity {
         content.addView(tv("PDF · EPUB · TXT · FB2 · HTML · DOCX · RTF · MOBI · CBZ",
                 12, p.mut, false));
         content.addView(spacer(16));
+        content.addView(scanCard());
         if (books.isEmpty()) {
             LinearLayout empty = card();
             empty.setGravity(Gravity.CENTER);
@@ -869,6 +1190,14 @@ public class MainActivity extends Activity {
                 total += n;
                 if (total > 300L * 1024 * 1024) throw new Exception("too large");
             }
+        }
+        b.originName = name == null ? "" : name;
+        b.originSize = dest.length();
+        if (name != null) {
+            java.util.Set<String> ig = new java.util.HashSet<>(
+                    prefs.getStringSet("scan_ignored", new java.util.HashSet<>()));
+            ig.removeIf(path -> new File(path).getName().equalsIgnoreCase(name));
+            prefs.edit().putStringSet("scan_ignored", ig).apply();
         }
         String base = name == null ? "book"
                 : name.replaceAll("(?i)\\.[a-z0-9]+$", "");
@@ -1192,6 +1521,33 @@ public class MainActivity extends Activity {
         langCard.addView(seg);
         content.addView(langCard);
 
+        LinearLayout scanSet = card();
+        scanSet.addView(sectionHead(t("অটো স্ক্যান", "Auto scan"), null));
+        scanSet.addView(spacer(8));
+        scanSet.addView(tv(hasScanPerm()
+                ? t("ফোনের ফাইল খোঁজার অনুমতি দেওয়া আছে।",
+                    "Permission to find files on the phone is on.")
+                : t("ফোনের ফাইল খোঁজার অনুমতি এখনো দেওয়া হয়নি।",
+                    "Permission to find files on the phone is not given yet."),
+                14, p.mut, false));
+        scanSet.addView(spacer(12));
+        LinearLayout togRow = row();
+        TextView togLabel = tv(t("অ্যাপ খুললেই অটো স্ক্যান", "Auto scan when app opens"),
+                16, p.ink, true);
+        togRow.addView(togLabel, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT));
+        ((LinearLayout.LayoutParams) togLabel.getLayoutParams()).weight = 1;
+        boolean autoOn = prefs.getBoolean("autoscan", true);
+        togRow.addView(pillButton(autoOn ? t("চালু", "On") : t("বন্ধ", "Off"), autoOn,
+                v -> {
+                    prefs.edit().putBoolean("autoscan", !autoOn).apply();
+                    show(SCREEN_SETTINGS);
+                }));
+        scanSet.addView(togRow);
+        scanSet.addView(spacer(12));
+        scanSet.addView(goldButton(t("এখনই স্ক্যান করুন", "Scan now"),
+                v -> startScan(true)));
+        content.addView(scanSet);
+
         LinearLayout updateCard = card();
         updateCard.addView(sectionHead(t("আপডেট", "Update"), null));
         updateCard.addView(spacer(8));
@@ -1204,6 +1560,11 @@ public class MainActivity extends Activity {
         LinearLayout about = card();
         about.addView(sectionHead("About", null));
         about.addView(spacer(8));
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.mipmap.ic_launcher);
+        LinearLayout.LayoutParams logoP = lp(dp(72), dp(72));
+        logoP.bottomMargin = dp(10);
+        about.addView(logo, logoP);
         about.addView(tv("পাঠকবন্ধু / PathokBondhu", 17, p.ink, true));
         about.addView(tv("Developed by Krishna Dhar", 14, p.mut, false));
         about.addView(spacer(6));
