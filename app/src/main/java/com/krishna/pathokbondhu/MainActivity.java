@@ -1,0 +1,1329 @@
+package com.krishna.pathokbondhu;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.ParcelFileDescriptor;
+import android.graphics.pdf.PdfRenderer;
+import android.provider.OpenableColumns;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * পাঠকবন্ধু / PathokBondhu v1.0 — book reader.
+ * Own PDF/EPUB/TXT + free online books (Bangla Wikisource, Gutenberg).
+ * Plain Android views, no dependencies. Three themes, বাংলা | EN.
+ */
+public class MainActivity extends Activity {
+    static final int SCREEN_HOME = 0, SCREEN_LIBRARY = 1, SCREEN_ONLINE = 2,
+            SCREEN_SETTINGS = 3, SCREEN_READER = 4;
+    private static final int REQ_PICK = 41;
+
+    // palette
+    static final class Pal {
+        int bg, card, ink, mut, acc, accInk, line, chip;
+        Pal(int bg, int card, int ink, int mut, int acc, int accInk, int line, int chip) {
+            this.bg = bg; this.card = card; this.ink = ink; this.mut = mut;
+            this.acc = acc; this.accInk = accInk; this.line = line; this.chip = chip;
+        }
+    }
+    static final Pal[] THEMES = {
+        // A কালো প্রিমিয়াম (default, approved home look)
+        new Pal(0xFF0A0F16, 0xFF151D27, 0xFFF5F8FC, 0xFF9AA7B4, 0xFF38BDF8, 0xFF061826, 0xFF263242, 0xFF102A3D),
+        // B সাদা-কালো মিনিমাল
+        new Pal(0xFFFFFFFF, 0xFFF5F5F4, 0xFF111111, 0xFF737373, 0xFF111111, 0xFFFFFFFF, 0xFFE4E4E4, 0xFFF0F0F0),
+        // C কাগজের উষ্ণ
+        new Pal(0xFFFFF7E8, 0xFFFFFEF9, 0xFF3B2A1A, 0xFF92785C, 0xFF9A3412, 0xFFFFFFFF, 0xFFEEE0C4, 0xFFF3E5CC),
+    };
+
+    private SharedPreferences prefs;
+    private List<Books.Book> books = new ArrayList<>();
+    private int screen = SCREEN_HOME;
+    private int prevScreen = SCREEN_HOME;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+
+    // online state
+    private String onlineSource = "wikisource";
+    private List<Online.Item> onlineResults = new ArrayList<>();
+    private String onlineQuery = "";
+    private Online.Call onlineCall;
+
+    // reader state
+    private Books.Book readerBook;
+    private ScrollView readerScroll;
+    private TextView readerTextView;
+    private TextView readerProgressView;
+    private PdfRenderer pdfRenderer;
+    private ParcelFileDescriptor pdfFd;
+    private ImageView pdfImage;
+    private TextView pdfPageLabel;
+
+    private Pal pal() { return THEMES[theme()]; }
+    private int theme() {
+        int t = prefs.getInt("theme", 0);
+        return (t < 0 || t > 2) ? 0 : t;
+    }
+    private boolean en() { return prefs.getBoolean("lang_en", false); }
+    private String t(String bn, String en) { return en() ? en : bn; }
+    private float fontSp() { return prefs.getFloat("font_sp", 19f); }
+
+    @Override protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        prefs = getSharedPreferences("pathokbondhu", MODE_PRIVATE);
+        books = Books.load(this);
+        show(SCREEN_HOME);
+        checkUpdate(false);
+    }
+
+    @Override protected void onPause() {
+        super.onPause();
+        saveReaderProgress();
+    }
+
+    @Override protected void onDestroy() {
+        closePdf();
+        if (onlineCall != null) onlineCall.cancel();
+        super.onDestroy();
+    }
+
+    @Override public void onBackPressed() {
+        if (screen == SCREEN_READER) { saveReaderProgress(); closePdf(); show(prevScreen); }
+        else if (screen != SCREEN_HOME) show(SCREEN_HOME);
+        else super.onBackPressed();
+    }
+
+    // ---------- small view helpers ----------
+    private int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+
+    private TextView tv(String s, float sp, int color, boolean bold) {
+        TextView v = new TextView(this);
+        v.setText(s);
+        v.setTextSize(sp);
+        v.setTextColor(color);
+        if (bold) v.setTypeface(Typeface.DEFAULT_BOLD);
+        return v;
+    }
+
+    private GradientDrawable rounded(int fill, int stroke, float radiusDp) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(fill);
+        g.setCornerRadius(dp(radiusDp));
+        if (stroke != 0) g.setStroke(Math.max(1, dp(1)), stroke);
+        return g;
+    }
+
+    private LinearLayout column() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        return l;
+    }
+
+    private LinearLayout row() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.HORIZONTAL);
+        l.setGravity(Gravity.CENTER_VERTICAL);
+        return l;
+    }
+
+    private LinearLayout.LayoutParams lp(int w, int h) {
+        return new LinearLayout.LayoutParams(w, h);
+    }
+
+    private View spacer(int hDp) {
+        View v = new View(this);
+        v.setLayoutParams(lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(hDp)));
+        return v;
+    }
+
+    private TextView pillButton(String s, boolean primary, View.OnClickListener click) {
+        Pal p = pal();
+        TextView b = tv(s, 15, primary ? p.accInk : p.ink, true);
+        b.setGravity(Gravity.CENTER);
+        b.setPadding(dp(16), dp(11), dp(16), dp(11));
+        b.setBackground(rounded(primary ? p.acc : p.chip, primary ? 0 : p.line, 14));
+        b.setOnClickListener(click);
+        return b;
+    }
+
+    private LinearLayout card() {
+        Pal p = pal();
+        LinearLayout c = column();
+        c.setBackground(rounded(p.card, p.line, 20));
+        c.setPadding(dp(18), dp(16), dp(18), dp(16));
+        LinearLayout.LayoutParams params = lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.bottomMargin = dp(14);
+        c.setLayoutParams(params);
+        return c;
+    }
+
+    private LinearLayout sectionHead(String title, View.OnClickListener more) {
+        LinearLayout r = row();
+        TextView titleView = tv(title, 19, pal().ink, true);
+        r.addView(titleView, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT));
+        ((LinearLayout.LayoutParams) titleView.getLayoutParams()).weight = 1;
+        if (more != null) {
+            TextView arrow = tv("›", 24, pal().mut, false);
+            arrow.setPadding(dp(12), 0, dp(2), 0);
+            arrow.setOnClickListener(more);
+            r.addView(arrow);
+            r.setOnClickListener(more);
+        }
+        return r;
+    }
+
+    private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
+
+    private void errorDialog(String bn, String en) {
+        new AlertDialog.Builder(this)
+                .setTitle(t("দুঃখিত", "Sorry"))
+                .setMessage(t(bn, en))
+                .setPositiveButton(t("ঠিক আছে", "OK"), null)
+                .show();
+    }
+
+    // ---------- chrome ----------
+    void show(int which) {
+        screen = which;
+        Pal p = pal();
+        getWindow().setStatusBarColor(p.bg);
+        getWindow().setNavigationBarColor(p.bg);
+        LinearLayout root = column();
+        root.setBackgroundColor(p.bg);
+        if (which == SCREEN_READER) {
+            root.addView(readerHeader());
+            View body = readerBody();
+            root.addView(body, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0));
+            ((LinearLayout.LayoutParams) body.getLayoutParams()).weight = 1;
+            root.addView(readerFooter());
+        } else {
+            root.addView(header());
+            ScrollView scroll = new ScrollView(this);
+            scroll.setFillViewport(true);
+            LinearLayout content = column();
+            content.setPadding(dp(16), dp(6), dp(16), dp(20));
+            if (which == SCREEN_HOME) buildHome(content);
+            else if (which == SCREEN_LIBRARY) buildLibrary(content);
+            else if (which == SCREEN_ONLINE) buildOnline(content);
+            else buildSettings(content);
+            scroll.addView(content);
+            root.addView(scroll, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0));
+            ((LinearLayout.LayoutParams) scroll.getLayoutParams()).weight = 1;
+            root.addView(bottomNav());
+        }
+        setContentView(root);
+    }
+
+    private View header() {
+        Pal p = pal();
+        LinearLayout r = row();
+        r.setPadding(dp(18), dp(14), dp(16), dp(8));
+        TextView title = tv(t("পাঠকবন্ধু", "PathokBondhu"), 25, p.ink, true);
+        r.addView(title, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT));
+        ((LinearLayout.LayoutParams) title.getLayoutParams()).weight = 1;
+        // বাংলা | EN pill
+        LinearLayout pill = row();
+        pill.setBackground(rounded(p.card, p.line, 999));
+        pill.setPadding(dp(3), dp(3), dp(3), dp(3));
+        TextView bn = tv("বাংলা", 14, en() ? p.mut : p.accInk, true);
+        bn.setGravity(Gravity.CENTER);
+        bn.setPadding(dp(14), dp(6), dp(14), dp(6));
+        if (!en()) bn.setBackground(rounded(p.acc, 0, 999));
+        bn.setOnClickListener(v -> setLang(false));
+        TextView enV = tv("EN", 14, en() ? p.accInk : p.mut, true);
+        enV.setGravity(Gravity.CENTER);
+        enV.setPadding(dp(14), dp(6), dp(14), dp(6));
+        if (en()) enV.setBackground(rounded(p.acc, 0, 999));
+        enV.setOnClickListener(v -> setLang(true));
+        pill.addView(bn);
+        pill.addView(enV);
+        r.addView(pill);
+        return r;
+    }
+
+    private void setLang(boolean english) {
+        if (en() == english) return;
+        prefs.edit().putBoolean("lang_en", english).apply();
+        show(screen);
+    }
+
+    private View bottomNav() {
+        Pal p = pal();
+        LinearLayout nav = row();
+        nav.setBackgroundColor(p.bg);
+        nav.setPadding(dp(8), dp(6), dp(8), dp(10));
+        String[] labels = {t("হোম", "Home"), t("আমার বই", "My books"),
+                t("অনলাইন", "Online"), t("সেটিংস", "Settings")};
+        String[] icons = {"⌂", "▦", "◎", "⚙"};
+        int[] targets = {SCREEN_HOME, SCREEN_LIBRARY, SCREEN_ONLINE, SCREEN_SETTINGS};
+        for (int i = 0; i < 4; i++) {
+            final int target = targets[i];
+            LinearLayout item = column();
+            item.setGravity(Gravity.CENTER);
+            int col = screen == target ? p.acc : p.mut;
+            TextView icon = tv(icons[i], 19, col, false);
+            icon.setGravity(Gravity.CENTER);
+            TextView label = tv(labels[i], 13, col, screen == target);
+            label.setGravity(Gravity.CENTER);
+            item.addView(icon);
+            item.addView(label);
+            item.setPadding(0, dp(4), 0, dp(2));
+            item.setOnClickListener(v -> show(target));
+            nav.addView(item, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT));
+            ((LinearLayout.LayoutParams) item.getLayoutParams()).weight = 1;
+        }
+        return nav;
+    }
+
+    // ---------- home ----------
+    private View coverTile(Books.Book b, int wDp, int hDp, float sp) {
+        FrameLayout f = new FrameLayout(this);
+        f.setBackground(rounded(Books.coverColor(b.title), 0, 10));
+        TextView init = tv(Books.initialOf(b.title), sp, 0xFFFFFFFF, true);
+        init.setGravity(Gravity.CENTER);
+        init.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        f.addView(init, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        f.setLayoutParams(lp(dp(wDp), dp(hDp)));
+        return f;
+    }
+
+    private void buildHome(LinearLayout content) {
+        Pal p = pal();
+        // সম্প্রতি পড়া
+        LinearLayout recentCard = card();
+        recentCard.addView(sectionHead(t("সম্প্রতি পড়া", "Recent"),
+                v -> show(SCREEN_LIBRARY)));
+        List<Books.Book> recent = Books.recent(books, 10);
+        if (recent.isEmpty()) {
+            recentCard.addView(spacer(8));
+            recentCard.addView(tv(t("এখনো কোনো বই পড়া হয়নি। নিচ থেকে বই যোগ করো।",
+                    "No book read yet. Add a book below."), 15, p.mut, false));
+            recentCard.addView(spacer(12));
+            recentCard.addView(pillButton(t("+ বই যোগ করো", "+ Add a book"), true,
+                    v -> pickBook()));
+        } else {
+            recentCard.addView(spacer(12));
+            HorizontalScrollView hs = new HorizontalScrollView(this);
+            hs.setHorizontalScrollBarEnabled(false);
+            LinearLayout strip = row();
+            strip.setGravity(Gravity.TOP);
+            for (Books.Book b : recent) {
+                LinearLayout item = column();
+                item.setPadding(0, 0, dp(14), 0);
+                item.addView(coverTile(b, 104, 146, 40));
+                TextView name = tv(b.title, 14, p.ink, true);
+                name.setMaxLines(2);
+                name.setEllipsize(TextUtils.TruncateAt.END);
+                LinearLayout.LayoutParams np = lp(dp(104), ViewGroup.LayoutParams.WRAP_CONTENT);
+                np.topMargin = dp(8);
+                item.addView(name, np);
+                if (!b.author.isEmpty()) {
+                    TextView au = tv(b.author, 12, p.mut, false);
+                    au.setMaxLines(1);
+                    au.setEllipsize(TextUtils.TruncateAt.END);
+                    item.addView(au, lp(dp(104), ViewGroup.LayoutParams.WRAP_CONTENT));
+                }
+                final Books.Book book = b;
+                item.setOnClickListener(v -> openBook(book));
+                strip.addView(item);
+            }
+            hs.addView(strip);
+            recentCard.addView(hs);
+        }
+        content.addView(recentCard);
+
+        // পছন্দের বই
+        LinearLayout favCard = card();
+        favCard.addView(sectionHead(t("পছন্দের বই", "Favorites"),
+                v -> show(SCREEN_LIBRARY)));
+        List<Books.Book> favs = Books.favorites(books);
+        favCard.addView(spacer(8));
+        if (favs.isEmpty()) {
+            favCard.addView(tv(t("♥ পছন্দ করা বই এখানে থাকবে।",
+                    "♥ Favorite books will stay here."), 15, p.mut, false));
+        } else {
+            for (Books.Book b : favs) favCard.addView(bookRow(b, false));
+        }
+        content.addView(favCard);
+
+        // আমার ফাইল
+        LinearLayout filesCard = card();
+        filesCard.addView(sectionHead(t("আমার ফাইল", "My files"),
+                v -> show(SCREEN_LIBRARY)));
+        filesCard.addView(spacer(14));
+        LinearLayout circles = row();
+        circles.addView(sourceCircle("ফ", t("ফোনের ফাইল", "Phone files"), t("সব ফরম্যাট", "All formats"),
+                0xFF0284C7, true, v -> pickBook()));
+        circles.addView(sourceCircle("G", "Google Drive", t("পরে আসবে", "Coming later"),
+                0xFFD9A441, false, null));
+        circles.addView(sourceCircle("D", "Dropbox", t("পরে আসবে", "Coming later"),
+                0xFF2563EB, false, null));
+        filesCard.addView(circles);
+        content.addView(filesCard);
+
+        // অনলাইন লাইব্রেরি
+        LinearLayout netCard = card();
+        netCard.addView(sectionHead(t("অনলাইন লাইব্রেরি", "Online library"),
+                v -> show(SCREEN_ONLINE)));
+        netCard.addView(spacer(14));
+        LinearLayout netCircles = row();
+        netCircles.addView(sourceCircle("ব", t("বাংলা উইকিসংকলন", "Bangla Wikisource"),
+                t("ফ্রি বাংলা বই", "Free Bangla books"), 0xFF14653A, true,
+                v -> { onlineSource = "wikisource"; show(SCREEN_ONLINE); }));
+        netCircles.addView(sourceCircle("G", "Project Gutenberg",
+                t("ফ্রি ইংরেজি বই", "Free English books"), 0xFFBE3C3C, true,
+                v -> { onlineSource = "gutenberg"; show(SCREEN_ONLINE); }));
+        netCard.addView(netCircles);
+        content.addView(netCard);
+    }
+
+    private View sourceCircle(String letter, String name, String sub, int color,
+                              boolean enabled, View.OnClickListener click) {
+        Pal p = pal();
+        LinearLayout item = column();
+        item.setGravity(Gravity.CENTER);
+        TextView circle = tv(letter, 26, 0xFFFFFFFF, true);
+        circle.setGravity(Gravity.CENTER);
+        circle.setBackground(rounded(enabled ? color : 0xFF6B7280, 0, 999));
+        item.addView(circle, lp(dp(64), dp(64)));
+        TextView n = tv(name, 14, enabled ? p.ink : p.mut, true);
+        n.setGravity(Gravity.CENTER);
+        n.setMaxLines(2);
+        LinearLayout.LayoutParams np = lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        np.topMargin = dp(8);
+        item.addView(n, np);
+        TextView s = tv(sub, 12, p.mut, false);
+        s.setGravity(Gravity.CENTER);
+        item.addView(s);
+        if (enabled && click != null) item.setOnClickListener(click);
+        else item.setAlpha(0.65f);
+        LinearLayout.LayoutParams ip = lp(0, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ip.weight = 1;
+        item.setLayoutParams(ip);
+        return item;
+    }
+
+    // ---------- library ----------
+    private View bookRow(Books.Book b, boolean withActions) {
+        Pal p = pal();
+        LinearLayout r = row();
+        r.setPadding(0, dp(10), 0, dp(10));
+        r.addView(coverTile(b, 52, 74, 24));
+        LinearLayout mid = column();
+        mid.setPadding(dp(14), 0, dp(8), 0);
+        TextView title = tv(b.title, 17, p.ink, true);
+        title.setMaxLines(2);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        mid.addView(title);
+        String sub = (b.author.isEmpty() ? "" : b.author + " · ") + b.type.toUpperCase();
+        TextView au = tv(sub, 13, p.mut, false);
+        au.setMaxLines(1);
+        au.setEllipsize(TextUtils.TruncateAt.END);
+        mid.addView(au);
+        // progress bar
+        FrameLayout bar = new FrameLayout(this);
+        bar.setBackground(rounded(p.line, 0, 999));
+        View fill = new View(this);
+        fill.setBackground(rounded(p.acc, 0, 999));
+        bar.addView(fill, new FrameLayout.LayoutParams(0, dp(5)));
+        LinearLayout.LayoutParams bp = lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(5));
+        bp.topMargin = dp(8);
+        mid.addView(bar, bp);
+        final double prog = Math.max(0, Math.min(1, b.progress));
+        bar.post(() -> {
+            int w = bar.getWidth();
+            fill.setLayoutParams(new FrameLayout.LayoutParams(
+                    Math.max(0, (int) (w * prog)), dp(5)));
+        });
+        r.addView(mid, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT));
+        ((LinearLayout.LayoutParams) mid.getLayoutParams()).weight = 1;
+        TextView pct = tv(Math.round(prog * 100) + "%", 13, p.mut, false);
+        r.addView(pct);
+        if (withActions) {
+            TextView heart = tv(b.fav ? "♥" : "♡", 22, b.fav ? 0xFFE11D48 : p.mut, false);
+            heart.setPadding(dp(12), dp(8), dp(4), dp(8));
+            heart.setOnClickListener(v -> {
+                b.fav = !b.fav;
+                Books.save(this, books);
+                show(screen);
+            });
+            r.addView(heart);
+            TextView del = tv("🗑", 19, p.mut, false);
+            del.setPadding(dp(8), dp(8), dp(2), dp(8));
+            del.setOnClickListener(v -> confirmDelete(b));
+            r.addView(del);
+        }
+        r.setOnClickListener(v -> openBook(b));
+        return r;
+    }
+
+    private void confirmDelete(Books.Book b) {
+        new AlertDialog.Builder(this)
+                .setTitle(t("বই মুছবে?", "Delete book?"))
+                .setMessage(t("“" + b.title + "” মুছে যাবে। আবার যোগ করা যাবে।",
+                        "“" + b.title + "” will be deleted. You can add it again."))
+                .setNegativeButton(t("না", "No"), null)
+                .setPositiveButton(t("হ্যাঁ, মোছো", "Yes, delete"), (d, w) -> {
+                    new File(Books.booksDir(this), b.file).delete();
+                    books.remove(b);
+                    Books.save(this, books);
+                    show(screen);
+                })
+                .show();
+    }
+
+    private void buildLibrary(LinearLayout content) {
+        Pal p = pal();
+        content.addView(pillButton(t("+ বই যোগ করো (সব ফরম্যাট)",
+                "+ Add a book (all formats)"), true, v -> pickBook()));
+        content.addView(spacer(8));
+        content.addView(tv("PDF · EPUB · TXT · FB2 · HTML · DOCX · RTF · MOBI · CBZ",
+                12, p.mut, false));
+        content.addView(spacer(16));
+        if (books.isEmpty()) {
+            LinearLayout empty = card();
+            empty.setGravity(Gravity.CENTER);
+            TextView icon = tv("📚", 44, p.ink, false);
+            icon.setGravity(Gravity.CENTER);
+            empty.addView(icon);
+            empty.addView(spacer(10));
+            TextView msg = tv(t("এখনো কোনো বই নেই।\nফোনে ডাউনলোড করা বই যোগ করে পড়া শুরু করো।",
+                    "No books yet.\nAdd a downloaded book from your phone and start reading."),
+                    16, p.mut, false);
+            msg.setGravity(Gravity.CENTER);
+            empty.addView(msg);
+            content.addView(empty);
+            return;
+        }
+        LinearLayout list = card();
+        list.addView(sectionHead(t("আমার বই", "My books") + " (" + books.size() + ")", null));
+        List<Books.Book> sorted = new ArrayList<>(books);
+        java.util.Collections.sort(sorted, (a, b) ->
+                Long.compare(Math.max(b.lastOpened, b.added), Math.max(a.lastOpened, a.added)));
+        for (Books.Book b : sorted) list.addView(bookRow(b, true));
+        content.addView(list);
+    }
+
+    // ---------- add book ----------
+    private void pickBook() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                "application/pdf", "application/epub+zip", "text/plain",
+                "text/html", "application/x-fictionbook+xml",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "application/rtf", "text/rtf",
+                "application/x-mobipocket-ebook", "application/vnd.amazon.ebook",
+                "application/x-cbz", "application/vnd.comicbook+zip",
+                "application/zip", "application/octet-stream"});
+        try {
+            startActivityForResult(i, REQ_PICK);
+        } catch (Exception e) {
+            errorDialog("ফাইল বাছার অ্যাপ পাওয়া যায়নি।", "No file picker found.");
+        }
+    }
+
+    @Override protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req != REQ_PICK || res != RESULT_OK || data == null || data.getData() == null) return;
+        final Uri uri = data.getData();
+        String name = queryName(uri);
+        final String mime = getContentResolver().getType(uri);
+        progressDialog(t("বই যোগ হচ্ছে…", "Adding book…"), null);
+        new Thread(() -> {
+            try {
+                Books.Book b = importBook(uri, name, mime);
+                ui.post(() -> {
+                    dismissProgress();
+                    books.add(0, b);
+                    Books.save(this, books);
+                    toast(t("বই যোগ হয়েছে: ", "Book added: ") + b.title);
+                    show(SCREEN_LIBRARY);
+                });
+            } catch (Exception e) {
+                ui.post(() -> {
+                    dismissProgress();
+                    errorDialog("এই ফাইলটা যোগ করা যায়নি। PDF, EPUB, TXT, FB2, HTML, DOCX, RTF, MOBI বা CBZ ফাইল দাও।",
+                            "Could not add this file. Please choose a PDF, EPUB, TXT, FB2, HTML, DOCX, RTF, MOBI or CBZ file.");
+                });
+            }
+        }).start();
+    }
+
+    private String queryName(Uri uri) {
+        try (Cursor c = getContentResolver().query(uri, null, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) return c.getString(idx);
+            }
+        } catch (Exception ignored) {}
+        return "book";
+    }
+
+    private Books.Book importBook(Uri uri, String name, String mime) throws Exception {
+        String ext = "";
+        String low = name == null ? "" : name.toLowerCase();
+        String[] known = {"pdf", "epub", "txt", "fb2", "html", "htm", "docx", "rtf",
+                "mobi", "cbz", "azw3", "azw", "cbr", "djvu"};
+        for (String k : known) if (low.endsWith("." + k)) { ext = k; break; }
+        if (ext.equals("htm")) ext = "html";
+        if (ext.isEmpty()) {
+            if ("application/pdf".equals(mime)) ext = "pdf";
+            else if ("application/epub+zip".equals(mime)) ext = "epub";
+            else if ("text/html".equals(mime)) ext = "html";
+            else if (mime != null && mime.contains("wordprocessingml")) ext = "docx";
+            else if (mime != null && mime.contains("rtf")) ext = "rtf";
+            else if (mime != null && mime.contains("mobipocket")) ext = "mobi";
+            else if (mime != null && mime.startsWith("text/")) ext = "txt";
+        }
+        if (ext.isEmpty()) throw new Exception("unsupported");
+        Books.Book b = new Books.Book();
+        b.id = Books.newId();
+        b.type = ext;
+        b.file = b.id + "." + ext;
+        b.added = System.currentTimeMillis();
+        File dest = new File(Books.booksDir(this), b.file);
+        try (InputStream in = getContentResolver().openInputStream(uri);
+             OutputStream out = new FileOutputStream(dest)) {
+            if (in == null) throw new Exception("no stream");
+            byte[] buf = new byte[32768];
+            int n; long total = 0;
+            while ((n = in.read(buf)) != -1) {
+                out.write(buf, 0, n);
+                total += n;
+                if (total > 300L * 1024 * 1024) throw new Exception("too large");
+            }
+        }
+        String base = name == null ? "book"
+                : name.replaceAll("(?i)\\.[a-z0-9]+$", "");
+        b.title = base;
+        Extract.Meta meta = Extract.metaFor(dest, ext);
+        if (!meta.title.isEmpty()) b.title = meta.title;
+        b.author = meta.author;
+        return b;
+    }
+
+    /** Save downloaded text as a library book and open it. */
+    private void saveTextBookAndOpen(String title, String author, String source, String text) {
+        try {
+            Books.Book b = new Books.Book();
+            b.id = Books.newId();
+            b.title = title;
+            b.author = author == null ? "" : author;
+            b.type = "txt";
+            b.source = source;
+            b.file = b.id + ".txt";
+            b.added = System.currentTimeMillis();
+            try (OutputStream out = new FileOutputStream(new File(Books.booksDir(this), b.file))) {
+                out.write(text.getBytes("UTF-8"));
+            }
+            books.add(0, b);
+            Books.save(this, books);
+            toast(t("বইটি লাইব্রেরিতে সেভ হয়েছে, অফলাইনেও পড়া যাবে।",
+                    "Saved to your library — readable offline too."));
+            openBook(b);
+        } catch (Exception e) {
+            errorDialog("বইটা সেভ করা যায়নি।", "Could not save the book.");
+        }
+    }
+
+    private void saveBytesBookAndOpen(String title, String author, String source,
+                                      String type, byte[] bytes) {
+        try {
+            Books.Book b = new Books.Book();
+            b.id = Books.newId();
+            b.title = title;
+            b.author = author == null ? "" : author;
+            b.type = type;
+            b.source = source;
+            b.file = b.id + "." + type;
+            b.added = System.currentTimeMillis();
+            File dest = new File(Books.booksDir(this), b.file);
+            try (OutputStream out = new FileOutputStream(dest)) { out.write(bytes); }
+            Extract.Meta meta = Extract.metaFor(dest, type);
+            if (!meta.title.isEmpty()) b.title = meta.title;
+            if (b.author.isEmpty()) b.author = meta.author;
+            books.add(0, b);
+            Books.save(this, books);
+            toast(t("বইটি লাইব্রেরিতে সেভ হয়েছে, অফলাইনেও পড়া যাবে।",
+                    "Saved to your library — readable offline too."));
+            openBook(b);
+        } catch (Exception e) {
+            errorDialog("বইটা সেভ করা যায়নি।", "Could not save the book.");
+        }
+    }
+
+    // ---------- progress dialog ----------
+    private AlertDialog progressDlg;
+    private void progressDialog(String msg, Runnable onCancel) {
+        dismissProgress();
+        LinearLayout box = row();
+        box.setPadding(dp(24), dp(20), dp(24), dp(20));
+        box.addView(new ProgressBar(this));
+        TextView label = tv(msg, 16, pal().ink, false);
+        label.setPadding(dp(18), 0, 0, 0);
+        box.addView(label);
+        AlertDialog.Builder b = new AlertDialog.Builder(this).setView(box);
+        if (onCancel != null) {
+            b.setNegativeButton(t("বাতিল", "Cancel"), (d, w) -> onCancel.run());
+        }
+        progressDlg = b.create();
+        progressDlg.setCancelable(onCancel != null);
+        progressDlg.show();
+    }
+    private void dismissProgress() {
+        if (progressDlg != null) { try { progressDlg.dismiss(); } catch (Exception ignored) {} }
+        progressDlg = null;
+    }
+
+    // ---------- online ----------
+    private void buildOnline(LinearLayout content) {
+        Pal p = pal();
+        // source segmented control
+        LinearLayout seg = row();
+        seg.setBackground(rounded(p.card, p.line, 16));
+        seg.setPadding(dp(4), dp(4), dp(4), dp(4));
+        seg.addView(segItem(t("বাংলা উইকিসংকলন", "Bangla Wikisource"),
+                onlineSource.equals("wikisource"), () -> {
+                    onlineSource = "wikisource"; onlineResults.clear(); show(SCREEN_ONLINE);
+                }));
+        seg.addView(segItem("Project Gutenberg",
+                onlineSource.equals("gutenberg"), () -> {
+                    onlineSource = "gutenberg"; onlineResults.clear(); show(SCREEN_ONLINE);
+                }));
+        content.addView(seg);
+        content.addView(spacer(14));
+
+        LinearLayout searchRow = row();
+        EditText input = new EditText(this);
+        input.setHint(onlineSource.equals("wikisource")
+                ? t("বই বা লেখকের নাম লেখো…", "Type a book or author name…")
+                : t("Search book or author…", "Search book or author…"));
+        input.setText(onlineQuery);
+        input.setTextColor(p.ink);
+        input.setHintTextColor(p.mut);
+        input.setSingleLine(true);
+        input.setBackground(rounded(p.card, p.line, 14));
+        input.setPadding(dp(16), dp(12), dp(16), dp(12));
+        searchRow.addView(input, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT));
+        ((LinearLayout.LayoutParams) input.getLayoutParams()).weight = 1;
+        TextView go = pillButton(t("খুঁজো", "Search"), true, v -> {
+            onlineQuery = input.getText().toString().trim();
+            if (onlineQuery.isEmpty()) {
+                toast(t("আগে বই বা লেখকের নাম লেখো।", "Type a book or author name first."));
+                return;
+            }
+            searchOnline();
+        });
+        LinearLayout.LayoutParams gp = lp(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        gp.leftMargin = dp(10);
+        searchRow.addView(go, gp);
+        content.addView(searchRow);
+        content.addView(spacer(10));
+        content.addView(tv(t("এখানে শুধু ফ্রি বই আছে। বইয়ে চাপ দিলে লাইব্রেরিতে সেভ হয়ে পড়া শুরু হবে।",
+                "Only free books here. Tap a book to save it to your library and start reading."),
+                13, p.mut, false));
+        content.addView(spacer(14));
+
+        if (onlineResults.isEmpty()) {
+            LinearLayout hint = card();
+            hint.setGravity(Gravity.CENTER);
+            TextView icon = tv("🌐", 40, p.ink, false);
+            icon.setGravity(Gravity.CENTER);
+            hint.addView(icon);
+            hint.addView(spacer(8));
+            TextView msg = tv(onlineSource.equals("wikisource")
+                    ? t("যেমন: গল্পগুচ্ছ, দেবদাস, নজরুল", "Try: গল্পগুচ্ছ, দেবদাস, নজরুল")
+                    : t("যেমন: Pride and Prejudice, Sherlock Holmes",
+                        "Try: Pride and Prejudice, Sherlock Holmes"), 15, p.mut, false);
+            msg.setGravity(Gravity.CENTER);
+            hint.addView(msg);
+            content.addView(hint);
+        } else {
+            LinearLayout list = card();
+            for (Online.Item item : onlineResults) {
+                LinearLayout r = row();
+                r.setPadding(0, dp(10), 0, dp(10));
+                Books.Book fake = new Books.Book();
+                fake.title = item.title;
+                r.addView(coverTile(fake, 52, 74, 24));
+                LinearLayout mid = column();
+                mid.setPadding(dp(14), 0, dp(8), 0);
+                TextView title = tv(item.title, 17, p.ink, true);
+                title.setMaxLines(2);
+                title.setEllipsize(TextUtils.TruncateAt.END);
+                mid.addView(title);
+                if (!item.author.isEmpty()) {
+                    TextView au = tv(item.author, 13, p.mut, false);
+                    au.setMaxLines(2);
+                    au.setEllipsize(TextUtils.TruncateAt.END);
+                    mid.addView(au);
+                }
+                r.addView(mid, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT));
+                ((LinearLayout.LayoutParams) mid.getLayoutParams()).weight = 1;
+                r.addView(pillButton(t("পড়ো", "Read"), false, v -> openOnline(item)));
+                r.setOnClickListener(v -> openOnline(item));
+                list.addView(r);
+            }
+            content.addView(list);
+        }
+    }
+
+    private View segItem(String label, boolean active, Runnable click) {
+        Pal p = pal();
+        TextView v = tv(label, 15, active ? p.accInk : p.mut, true);
+        v.setGravity(Gravity.CENTER);
+        v.setPadding(dp(10), dp(11), dp(10), dp(11));
+        if (active) v.setBackground(rounded(p.acc, 0, 12));
+        v.setOnClickListener(x -> click.run());
+        LinearLayout.LayoutParams params = lp(0, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.weight = 1;
+        v.setLayoutParams(params);
+        return v;
+    }
+
+    private String onlineErrorBn(String kind) {
+        switch (kind) {
+            case "network": return "ইন্টারনেট পাওয়া যাচ্ছে না। নেট চালু করে আবার চেষ্টা করো।";
+            case "notfound": return "বইটা পাওয়া যায়নি।";
+            case "empty": return "কিছু পাওয়া যায়নি। অন্য নামে খুঁজো।";
+            case "cancelled": return "বাতিল করা হয়েছে।";
+            default: return "সার্ভারে সমস্যা হচ্ছে। একটু পরে আবার চেষ্টা করো।";
+        }
+    }
+    private String onlineErrorEn(String kind) {
+        switch (kind) {
+            case "network": return "No internet. Turn on data/Wi-Fi and try again.";
+            case "notfound": return "That book was not found.";
+            case "empty": return "Nothing found. Try another name.";
+            case "cancelled": return "Cancelled.";
+            default: return "Server problem. Please try again a little later.";
+        }
+    }
+
+    private void searchOnline() {
+        final Online.Call call = new Online.Call();
+        onlineCall = call;
+        progressDialog(t("খুঁজছি…", "Searching…"), call::cancel);
+        new Thread(() -> {
+            try {
+                List<Online.Item> results = onlineSource.equals("wikisource")
+                        ? Online.searchWikisource(call, onlineQuery)
+                        : Online.searchGutenberg(call, onlineQuery);
+                ui.post(() -> {
+                    dismissProgress();
+                    onlineResults = results;
+                    if (screen == SCREEN_ONLINE) show(SCREEN_ONLINE);
+                });
+            } catch (Online.Error e) {
+                ui.post(() -> {
+                    dismissProgress();
+                    if (!"cancelled".equals(e.kind))
+                        errorDialog(onlineErrorBn(e.kind), onlineErrorEn(e.kind));
+                });
+            }
+        }).start();
+    }
+
+    private void openOnline(Online.Item item) {
+        final Online.Call call = new Online.Call();
+        onlineCall = call;
+        progressDialog(t("বই নামছে…", "Downloading book…"), call::cancel);
+        new Thread(() -> {
+            try {
+                if (item.source.equals("wikisource")) {
+                    try {
+                        byte[] epub = Online.fetchWikisourceEpub(call, item.ref);
+                        ui.post(() -> {
+                            dismissProgress();
+                            saveBytesBookAndOpen(item.title, "", item.source, "epub", epub);
+                        });
+                        return;
+                    } catch (Online.Error epubError) {
+                        if ("cancelled".equals(epubError.kind)
+                                || "network".equals(epubError.kind)) throw epubError;
+                        // fall through to plain-text route
+                    }
+                }
+                String text = item.source.equals("wikisource")
+                        ? Online.fetchWikisourceText(call, item.ref)
+                        : Online.fetchGutenbergText(call, item.ref);
+                ui.post(() -> {
+                    dismissProgress();
+                    saveTextBookAndOpen(item.title,
+                            item.source.equals("gutenberg") ? item.author : "",
+                            item.source, text);
+                });
+            } catch (Online.Error e) {
+                ui.post(() -> {
+                    dismissProgress();
+                    if (!"cancelled".equals(e.kind))
+                        errorDialog(onlineErrorBn(e.kind), onlineErrorEn(e.kind));
+                });
+            }
+        }).start();
+    }
+
+    // ---------- settings ----------
+    private void buildSettings(LinearLayout content) {
+        Pal p = pal();
+        LinearLayout themeCard = card();
+        themeCard.addView(sectionHead(t("থিম", "Theme"), null));
+        themeCard.addView(spacer(6));
+        themeCard.addView(tv(t("চোখের আরামের জন্য C ভালো, রাতে A।",
+                "C is easiest on the eyes; A suits the night."), 13, p.mut, false));
+        themeCard.addView(spacer(12));
+        String[] names = {t("A · কালো প্রিমিয়াম", "A · Black premium"),
+                t("B · সাদা-কালো মিনিমাল", "B · White-black minimal"),
+                t("C · কাগজের উষ্ণ", "C · Warm paper")};
+        for (int i = 0; i < 3; i++) {
+            final int idx = i;
+            Pal tp = THEMES[i];
+            LinearLayout r = row();
+            r.setBackground(rounded(tp.bg, theme() == i ? p.acc : p.line, 16));
+            r.setPadding(dp(16), dp(14), dp(16), dp(14));
+            TextView swatch = tv("ব", 18, tp.accInk, true);
+            swatch.setGravity(Gravity.CENTER);
+            swatch.setBackground(rounded(tp.acc, 0, 999));
+            r.addView(swatch, lp(dp(42), dp(42)));
+            TextView name = tv(names[i], 16, tp.ink, true);
+            name.setPadding(dp(14), 0, 0, 0);
+            r.addView(name, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT));
+            ((LinearLayout.LayoutParams) name.getLayoutParams()).weight = 1;
+            if (theme() == i) r.addView(tv("✓", 20, tp.acc, true));
+            r.setOnClickListener(v -> {
+                prefs.edit().putInt("theme", idx).apply();
+                show(SCREEN_SETTINGS);
+            });
+            LinearLayout.LayoutParams rp = lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            rp.bottomMargin = dp(10);
+            themeCard.addView(r, rp);
+        }
+        content.addView(themeCard);
+
+        LinearLayout langCard = card();
+        langCard.addView(sectionHead(t("ভাষা", "Language"), null));
+        langCard.addView(spacer(12));
+        LinearLayout seg = row();
+        seg.setBackground(rounded(p.bg, p.line, 16));
+        seg.setPadding(dp(4), dp(4), dp(4), dp(4));
+        seg.addView(segItem("বাংলা", !en(), () -> setLang(false)));
+        seg.addView(segItem("English", en(), () -> setLang(true)));
+        langCard.addView(seg);
+        content.addView(langCard);
+
+        LinearLayout updateCard = card();
+        updateCard.addView(sectionHead(t("আপডেট", "Update"), null));
+        updateCard.addView(spacer(8));
+        updateCard.addView(tv(t("সংস্করণ ", "Version ") + Version.NAME, 15, p.mut, false));
+        updateCard.addView(spacer(12));
+        updateCard.addView(pillButton(t("আপডেট আছে কিনা দেখো", "Check for updates"),
+                false, v -> checkUpdate(true)));
+        content.addView(updateCard);
+
+        LinearLayout about = card();
+        about.addView(sectionHead("About", null));
+        about.addView(spacer(8));
+        about.addView(tv("পাঠকবন্ধু / PathokBondhu", 17, p.ink, true));
+        about.addView(tv("Developed by Krishna Dhar", 14, p.mut, false));
+        about.addView(spacer(6));
+        about.addView(tv(t("নিজের বই আর ফ্রি অনলাইন বই পড়ার অ্যাপ।",
+                "Read your own books and free online books."), 14, p.mut, false));
+        content.addView(about);
+    }
+
+    // ---------- reader ----------
+    void openBook(Books.Book b) {
+        prevScreen = screen == SCREEN_READER ? prevScreen : screen;
+        readerBook = b;
+        b.lastOpened = System.currentTimeMillis();
+        Books.save(this, books);
+        closePdf();
+        show(SCREEN_READER);
+    }
+
+    private View readerHeader() {
+        Pal p = pal();
+        LinearLayout r = row();
+        r.setPadding(dp(10), dp(12), dp(12), dp(8));
+        TextView back = tv("←", 26, p.ink, false);
+        back.setPadding(dp(10), dp(4), dp(12), dp(4));
+        back.setOnClickListener(v -> onBackPressed());
+        r.addView(back);
+        LinearLayout mid = column();
+        TextView title = tv(readerBook == null ? "" : readerBook.title, 18, p.ink, true);
+        title.setMaxLines(1);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        mid.addView(title);
+        if (readerBook != null && !readerBook.author.isEmpty()) {
+            TextView au = tv(readerBook.author, 13, p.mut, false);
+            au.setMaxLines(1);
+            au.setEllipsize(TextUtils.TruncateAt.END);
+            mid.addView(au);
+        }
+        r.addView(mid, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT));
+        ((LinearLayout.LayoutParams) mid.getLayoutParams()).weight = 1;
+        if (readerBook != null && isTextType(readerBook.type)) {
+            TextView smaller = tv("A-", 17, p.ink, true);
+            smaller.setPadding(dp(12), dp(8), dp(6), dp(8));
+            smaller.setOnClickListener(v -> changeFont(-2));
+            r.addView(smaller);
+            TextView bigger = tv("A+", 19, p.ink, true);
+            bigger.setPadding(dp(6), dp(8), dp(12), dp(8));
+            bigger.setOnClickListener(v -> changeFont(2));
+            r.addView(bigger);
+        }
+        TextView bm = tv("🔖", 20, p.ink, false);
+        bm.setPadding(dp(8), dp(8), dp(6), dp(8));
+        bm.setOnClickListener(v -> addBookmark());
+        r.addView(bm);
+        return r;
+    }
+
+    private void changeFont(float delta) {
+        float next = Math.max(14f, Math.min(30f, fontSp() + delta));
+        prefs.edit().putFloat("font_sp", next).apply();
+        if (readerTextView != null) readerTextView.setTextSize(next);
+    }
+
+    static boolean isTextType(String type) {
+        return "epub".equals(type) || "txt".equals(type) || "fb2".equals(type)
+                || "html".equals(type) || "docx".equals(type) || "rtf".equals(type)
+                || "mobi".equals(type);
+    }
+
+    private View readerBody() {
+        Pal p = pal();
+        readerScroll = null;
+        readerTextView = null;
+        pdfImage = null;
+        if (readerBook == null) return new View(this);
+        if ("pdf".equals(readerBook.type) || "cbz".equals(readerBook.type)) {
+            FrameLayout frame = new FrameLayout(this);
+            frame.setBackgroundColor(theme() == 0 ? 0xFF05080D : p.bg);
+            pdfImage = new ImageView(this);
+            pdfImage.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            frame.addView(pdfImage, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            loadPageBook();
+            return frame;
+        }
+        readerScroll = new ScrollView(this);
+        readerScroll.setFillViewport(true);
+        readerTextView = new TextView(this);
+        readerTextView.setText(t("বই খুলছে…", "Opening book…"));
+        readerTextView.setTextSize(fontSp());
+        readerTextView.setTextColor(p.ink);
+        readerTextView.setTypeface(Typeface.SERIF);
+        readerTextView.setLineSpacing(0, 1.55f);
+        readerTextView.setPadding(dp(22), dp(14), dp(22), dp(40));
+        readerTextView.setTextIsSelectable(true);
+        readerScroll.addView(readerTextView);
+        readerScroll.setOnScrollChangeListener((v, x, y, ox, oy) -> updateReaderProgressLabel());
+        loadTextBook();
+        return readerScroll;
+    }
+
+    private View readerFooter() {
+        Pal p = pal();
+        LinearLayout r = row();
+        r.setPadding(dp(16), dp(8), dp(16), dp(14));
+        if (readerBook != null && ("pdf".equals(readerBook.type) || "cbz".equals(readerBook.type))) {
+            TextView prev = pillButton(t("‹ আগের পাতা", "‹ Prev"), false, v -> turnPage(-1));
+            r.addView(prev);
+            pdfPageLabel = tv("", 15, p.mut, true);
+            pdfPageLabel.setGravity(Gravity.CENTER);
+            r.addView(pdfPageLabel, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT));
+            ((LinearLayout.LayoutParams) pdfPageLabel.getLayoutParams()).weight = 1;
+            r.addView(pillButton(t("পরের পাতা ›", "Next ›"), false, v -> turnPage(1)));
+        } else {
+            readerProgressView = tv("", 14, p.mut, false);
+            r.addView(readerProgressView, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT));
+            ((LinearLayout.LayoutParams) readerProgressView.getLayoutParams()).weight = 1;
+            r.addView(pillButton(t("বুকমার্কগুলো", "Bookmarks"), false, v -> showBookmarks()));
+        }
+        return r;
+    }
+
+    private void loadTextBook() {
+        final Books.Book b = readerBook;
+        final File file = new File(Books.booksDir(this), b.file);
+        new Thread(() -> {
+            try {
+                final String text = Extract.bookText(file, b.type);
+                ui.post(() -> {
+                    if (readerBook != b || readerTextView == null) return;
+                    readerTextView.setText(text);
+                    readerScroll.post(() -> {
+                        readerScroll.scrollTo(0, b.scrollY);
+                        updateReaderProgressLabel();
+                    });
+                });
+            } catch (Extract.Unsupported e) {
+                ui.post(() -> {
+                    if (readerBook != b) return;
+                    readerTextView.setText(t(e.bn, e.en));
+                });
+            } catch (Exception e) {
+                ui.post(() -> {
+                    if (readerBook != b || readerTextView == null) return;
+                    readerTextView.setText(t(
+                            "এই বইটা খোলা যায়নি। ফাইলটা নষ্ট হতে পারে, বা এই ধরনের ফাইল এখনো চলবে না।",
+                            "This book could not be opened. The file may be damaged, or this kind of file is not supported yet."));
+                });
+            }
+        }).start();
+    }
+
+    private void updateReaderProgressLabel() {
+        if (readerProgressView == null || readerScroll == null || readerTextView == null) return;
+        int max = Math.max(1, readerTextView.getHeight() - readerScroll.getHeight());
+        int pct = (int) Math.round(100.0 * Math.min(1.0,
+                (double) readerScroll.getScrollY() / max));
+        readerProgressView.setText(t("পড়া হয়েছে ", "Read ") + pct + "%");
+    }
+
+    private void saveReaderProgress() {
+        if (readerBook == null || screen != SCREEN_READER) return;
+        if (isTextType(readerBook.type) && readerScroll != null && readerTextView != null
+                && readerTextView.getHeight() > 0) {
+            readerBook.scrollY = readerScroll.getScrollY();
+            int max = Math.max(1, readerTextView.getHeight() - readerScroll.getHeight());
+            readerBook.progress = Math.max(0, Math.min(1,
+                    (double) readerScroll.getScrollY() / max));
+        } else if (("pdf".equals(readerBook.type) || "cbz".equals(readerBook.type))
+                && readerBook.pageCount > 0) {
+            readerBook.progress = readerBook.pageCount <= 1 ? 1
+                    : (double) readerBook.page / (readerBook.pageCount - 1);
+        }
+        Books.save(this, books);
+    }
+
+    // ---- PDF / CBZ page reader ----
+    private List<String> cbzPages;
+    private void loadPageBook() {
+        final Books.Book b = readerBook;
+        final File file = new File(Books.booksDir(this), b.file);
+        new Thread(() -> {
+            try {
+                if ("pdf".equals(b.type)) {
+                    pdfFd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
+                    pdfRenderer = new PdfRenderer(pdfFd);
+                    b.pageCount = pdfRenderer.getPageCount();
+                } else {
+                    cbzPages = Extract.cbzPageNames(file);
+                    b.pageCount = cbzPages.size();
+                    if (b.pageCount == 0) throw new Exception("empty cbz");
+                }
+                if (b.page < 0) b.page = 0;
+                if (b.page >= b.pageCount) b.page = Math.max(0, b.pageCount - 1);
+                ui.post(() -> { if (readerBook == b) renderPage(); });
+            } catch (Exception e) {
+                ui.post(() -> {
+                    if (readerBook != b) return;
+                    errorDialog("এই বইটা খোলা যায়নি। ফাইলটা নষ্ট হতে পারে।",
+                            "This book could not be opened. The file may be damaged.");
+                    show(prevScreen);
+                });
+            }
+        }).start();
+    }
+
+    private void renderPage() {
+        if (readerBook == null || pdfImage == null) return;
+        final Books.Book b = readerBook;
+        if (pdfPageLabel != null) {
+            pdfPageLabel.setText(t("পাতা ", "Page ") + (b.page + 1) + " / " + b.pageCount);
+        }
+        new Thread(() -> {
+            try {
+                Bitmap bmp;
+                if ("pdf".equals(b.type)) {
+                    if (pdfRenderer == null) return;
+                    synchronized (this) {
+                        PdfRenderer.Page page = pdfRenderer.openPage(b.page);
+                        int w = Math.max(600, getResources().getDisplayMetrics().widthPixels);
+                        int h = (int) ((long) w * page.getHeight() / Math.max(1, page.getWidth()));
+                        bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                        bmp.eraseColor(0xFFFFFFFF);
+                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                        page.close();
+                    }
+                } else {
+                    byte[] bytes = Extract.cbzPageBytes(
+                            new File(Books.booksDir(this), b.file), cbzPages.get(b.page));
+                    bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                    if (bmp == null) throw new Exception("bad image");
+                }
+                final Bitmap showBmp = bmp;
+                ui.post(() -> { if (readerBook == b && pdfImage != null) pdfImage.setImageBitmap(showBmp); });
+            } catch (Exception e) {
+                ui.post(() -> toast(t("এই পাতাটা দেখানো যায়নি।", "This page could not be shown.")));
+            }
+        }).start();
+        saveReaderProgressSoon();
+    }
+
+    private void saveReaderProgressSoon() {
+        ui.postDelayed(this::saveReaderProgress, 300);
+    }
+
+    private void turnPage(int delta) {
+        if (readerBook == null || readerBook.pageCount == 0) return;
+        int next = readerBook.page + delta;
+        if (next < 0 || next >= readerBook.pageCount) return;
+        readerBook.page = next;
+        renderPage();
+    }
+
+    private void closePdf() {
+        try { if (pdfRenderer != null) pdfRenderer.close(); } catch (Exception ignored) {}
+        try { if (pdfFd != null) pdfFd.close(); } catch (Exception ignored) {}
+        pdfRenderer = null;
+        pdfFd = null;
+        cbzPages = null;
+    }
+
+    // ---- bookmarks ----
+    private void addBookmark() {
+        if (readerBook == null) return;
+        int pos;
+        String label;
+        if ("pdf".equals(readerBook.type) || "cbz".equals(readerBook.type)) {
+            pos = readerBook.page;
+            label = t("পাতা ", "Page ") + (pos + 1);
+        } else {
+            pos = readerScroll == null ? 0 : readerScroll.getScrollY();
+            int max = readerTextView == null ? 1
+                    : Math.max(1, readerTextView.getHeight() - readerScroll.getHeight());
+            label = Math.round(100.0 * Math.min(1.0, (double) pos / max)) + "%";
+        }
+        readerBook.bookmarks.add(new int[]{pos});
+        readerBook.bookmarkLabels.add(label);
+        Books.save(this, books);
+        toast(t("বুকমার্ক রাখা হয়েছে: ", "Bookmark saved: ") + label);
+    }
+
+    private void showBookmarks() {
+        if (readerBook == null) return;
+        if (readerBook.bookmarks.isEmpty()) {
+            toast(t("এখনো বুকমার্ক নেই। উপরের 🔖 চাপ দিয়ে রাখো।",
+                    "No bookmarks yet. Tap 🔖 above to add one."));
+            return;
+        }
+        String[] labels = readerBook.bookmarkLabels.toArray(new String[0]);
+        new AlertDialog.Builder(this)
+                .setTitle(t("বুকমার্কগুলো", "Bookmarks"))
+                .setItems(labels, (d, which) -> {
+                    int pos = readerBook.bookmarks.get(which)[0];
+                    if ("pdf".equals(readerBook.type) || "cbz".equals(readerBook.type)) {
+                        readerBook.page = Math.max(0, Math.min(pos, readerBook.pageCount - 1));
+                        renderPage();
+                    } else if (readerScroll != null) {
+                        readerScroll.post(() -> readerScroll.scrollTo(0, pos));
+                    }
+                })
+                .setNegativeButton(t("বন্ধ", "Close"), null)
+                .show();
+    }
+
+    // ---------- update ----------
+    private void checkUpdate(final boolean manual) {
+        new Thread(() -> {
+            UpdateCheck.Result result = UpdateCheck.checkDetailed(Version.NAME);
+            ui.post(() -> {
+                if (result.newer != null) {
+                    new AlertDialog.Builder(this)
+                            .setTitle(t("নতুন আপডেট আছে", "Update available"))
+                            .setMessage(t("পাঠকবন্ধু " + result.newer.version
+                                            + " এসেছে। এখনই নামিয়ে ইনস্টল করবে?",
+                                    "PathokBondhu " + result.newer.version
+                                            + " is available. Download and install now?"))
+                            .setNegativeButton(t("পরে", "Later"), null)
+                            .setPositiveButton(t("আপডেট করো", "Update"),
+                                    (d, w) -> downloadUpdate(result.newer.apkUrl))
+                            .show();
+                } else if (manual) {
+                    toast(result.reached
+                            ? t("তুমি সর্বশেষ সংস্করণেই আছো (" + Version.NAME + ")।",
+                                "You are on the latest version (" + Version.NAME + ").")
+                            : t("আপডেট দেখা যায়নি। ইন্টারনেট চেক করে আবার চেষ্টা করো।",
+                                "Could not check for updates. Check internet and try again."));
+                }
+            });
+        }).start();
+    }
+
+    private void downloadUpdate(String apkUrl) {
+        progressDialog(t("আপডেট নামছে…", "Downloading update…"), null);
+        new Thread(() -> {
+            try {
+                HttpURLConnection conn = (HttpURLConnection) new URL(apkUrl).openConnection();
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(30000);
+                conn.setRequestProperty("User-Agent", "PathokBondhu/" + Version.NAME);
+                if (conn.getResponseCode() != 200) throw new Exception("http");
+                File dest = ApkProvider.updateFile(this);
+                try (InputStream in = conn.getInputStream();
+                     OutputStream out = new FileOutputStream(dest)) {
+                    byte[] buf = new byte[32768];
+                    int n;
+                    while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+                }
+                conn.disconnect();
+                ui.post(() -> {
+                    dismissProgress();
+                    Intent i = new Intent(Intent.ACTION_VIEW);
+                    i.setDataAndType(ApkProvider.updateUri(),
+                            "application/vnd.android.package-archive");
+                    i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                            | Intent.FLAG_ACTIVITY_NEW_TASK);
+                    try { startActivity(i); }
+                    catch (Exception e) {
+                        errorDialog("ইনস্টল শুরু করা যায়নি।", "Could not start install.");
+                    }
+                });
+            } catch (Exception e) {
+                ui.post(() -> {
+                    dismissProgress();
+                    errorDialog("আপডেট নামানো যায়নি। ইন্টারনেট চেক করে আবার চেষ্টা করো।",
+                            "Update download failed. Check internet and try again.");
+                });
+            }
+        }).start();
+    }
+}

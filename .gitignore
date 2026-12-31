@@ -1,0 +1,14 @@
+# Signing keys and passwords: NEVER publish
+signing/
+*.keystore
+pass.txt
+# Build outputs
+.build/
+*.apk
+local.properties
+# Test renders and sample books
+test-render*.png
+testdata/sample.*
+# Demo scripts
+make_*.py
+__pycache__/

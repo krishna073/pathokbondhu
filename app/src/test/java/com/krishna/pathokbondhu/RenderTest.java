@@ -1,0 +1,217 @@
+package com.krishna.pathokbondhu;
+
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.TextView;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.shadows.ShadowLooper;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.List;
+import static org.junit.Assert.*;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 34, qualifiers = "w412dp-h915dp-xxhdpi",
+        manifest = "/home/hatch/workspace/book-app/.build/build1/AndroidManifest.xml",
+        resourceDir = "/home/hatch/workspace/book-app/app/src/main/res")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+public class RenderTest {
+    static final String TESTDATA = "/home/hatch/workspace/book-app/testdata";
+
+    static void copy(File src, File dest) throws Exception {
+        try (InputStream in = new FileInputStream(src);
+             FileOutputStream out = new FileOutputStream(dest)) {
+            byte[] buf = new byte[8192]; int n;
+            while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+        }
+    }
+
+    static Books.Book seedBook(Context ctx, String id, String title, String author,
+                               String type, String sample, double progress,
+                               boolean fav, long lastOpened) throws Exception {
+        Books.Book b = new Books.Book();
+        b.id = id; b.title = title; b.author = author; b.type = type;
+        b.file = id + "." + type; b.progress = progress; b.fav = fav;
+        b.lastOpened = lastOpened; b.added = lastOpened;
+        copy(new File(TESTDATA, sample), new File(Books.booksDir(ctx), b.file));
+        return b;
+    }
+
+    static List<Books.Book> seed(Context ctx) throws Exception {
+        long now = System.currentTimeMillis();
+        List<Books.Book> list = new ArrayList<>();
+        list.add(seedBook(ctx, "s1", "গল্পগুচ্ছ", "রবীন্দ্রনাথ ঠাকুর", "epub",
+                "sample.epub", 0.38, true, now));
+        list.add(seedBook(ctx, "s2", "দেবদাস", "শরৎচন্দ্র চট্টোপাধ্যায়", "txt",
+                "sample.txt", 0.72, false, now - 100000));
+        list.add(seedBook(ctx, "s3", "নমুনা কমিক", "", "cbz",
+                "sample.cbz", 0.5, false, now - 200000));
+        list.add(seedBook(ctx, "s4", "নমুনা PDF", "", "pdf",
+                "sample.pdf", 0, false, 0));
+        Books.save(ctx, list);
+        return list;
+    }
+
+    static TextView findText(View v, String needle) {
+        if (v instanceof TextView
+                && ((TextView) v).getText().toString().contains(needle))
+            return (TextView) v;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                TextView f = findText(g.getChildAt(i), needle);
+                if (f != null) return f;
+            }
+        }
+        return null;
+    }
+
+    static void render(MainActivity a, String outPath) throws Exception {
+        ShadowLooper.idleMainLooper();
+        View decor = a.getWindow().getDecorView();
+        int w = 412 * 3, h = 915 * 3;
+        decor.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY));
+        decor.layout(0, 0, w, h);
+        ShadowLooper.idleMainLooper();
+        Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        decor.draw(new Canvas(bmp));
+        File out = new File(outPath);
+        try (FileOutputStream fos = new FileOutputStream(out)) {
+            bmp.compress(Bitmap.CompressFormat.PNG, 100, fos);
+        }
+        java.util.Set<Integer> colors = new java.util.HashSet<>();
+        for (int y = 0; y < h; y += 4) for (int x = 0; x < w; x += 4)
+            colors.add(bmp.getPixel(x, y));
+        System.out.println("RENDER " + outPath + " colors=" + colors.size());
+        assertTrue("screen looks blank: " + outPath, colors.size() > 8);
+    }
+
+    @Test public void screensRender() throws Exception {
+        Context ctx = RuntimeEnvironment.getApplication();
+        boolean en = "en".equals(System.getProperty("render.lang", "bn"));
+        int theme = Integer.parseInt(System.getProperty("render.theme", "0"));
+        String screenName = System.getProperty("render.screen", "home");
+        ctx.getSharedPreferences("pathokbondhu", Context.MODE_PRIVATE).edit()
+                .putBoolean("lang_en", en).putInt("theme", theme).commit();
+        List<Books.Book> seeded = seed(ctx);
+        MainActivity a = Robolectric.buildActivity(MainActivity.class)
+                .create().start().resume().visible().get();
+        ShadowLooper.idleMainLooper();
+        View decor = a.getWindow().getDecorView();
+        assertNotNull("app title missing", findText(decor, en ? "PathokBondhu" : "পাঠকবন্ধু"));
+
+        switch (screenName) {
+            case "library":
+                a.show(MainActivity.SCREEN_LIBRARY);
+                ShadowLooper.idleMainLooper();
+                assertNotNull(findText(a.getWindow().getDecorView(), "গল্পগুচ্ছ"));
+                assertNotNull(findText(a.getWindow().getDecorView(), "38%"));
+                break;
+            case "online":
+                a.show(MainActivity.SCREEN_ONLINE);
+                ShadowLooper.idleMainLooper();
+                assertNotNull(findText(a.getWindow().getDecorView(),
+                        en ? "Project Gutenberg" : "বাংলা উইকিসংকলন"));
+                break;
+            case "settings":
+                a.show(MainActivity.SCREEN_SETTINGS);
+                ShadowLooper.idleMainLooper();
+                assertNotNull(findText(a.getWindow().getDecorView(), "Developed by Krishna Dhar"));
+                assertNotNull(findText(a.getWindow().getDecorView(), "1.0"));
+                break;
+            case "reader":
+                a.openBook(seeded.get(0));
+                // reader loads text on a thread; wait for it
+                for (int i = 0; i < 50; i++) {
+                    Thread.sleep(100);
+                    ShadowLooper.idleMainLooper();
+                    if (findText(a.getWindow().getDecorView(), "পাঠকবন্ধুতে") != null) break;
+                }
+                assertNotNull("reader text missing",
+                        findText(a.getWindow().getDecorView(), "পাঠকবন্ধুতে"));
+                break;
+            case "cbz":
+                a.openBook(seeded.get(2));
+                for (int i = 0; i < 50; i++) {
+                    Thread.sleep(100);
+                    ShadowLooper.idleMainLooper();
+                    if (findText(a.getWindow().getDecorView(), "/ 3") != null) break;
+                }
+                assertNotNull("cbz page label missing",
+                        findText(a.getWindow().getDecorView(), "/ 3"));
+                break;
+            default: // home
+                assertNotNull(findText(decor, en ? "Recent" : "সম্প্রতি পড়া"));
+                assertNotNull(findText(decor, en ? "Online library" : "অনলাইন লাইব্রেরি"));
+                assertNotNull(findText(decor, "গল্পগুচ্ছ"));
+        }
+        render(a, System.getProperty("render.out",
+                "/home/hatch/workspace/book-app/test-render-home-bn.png"));
+    }
+
+    @Test public void emptyLibraryRenders() throws Exception {
+        Context ctx = RuntimeEnvironment.getApplication();
+        ctx.getSharedPreferences("pathokbondhu", Context.MODE_PRIVATE).edit()
+                .putBoolean("lang_en", false).putInt("theme", 0).commit();
+        Books.save(ctx, new ArrayList<>());
+        MainActivity a = Robolectric.buildActivity(MainActivity.class)
+                .create().start().resume().visible().get();
+        ShadowLooper.idleMainLooper();
+        a.show(MainActivity.SCREEN_LIBRARY);
+        ShadowLooper.idleMainLooper();
+        assertNotNull(findText(a.getWindow().getDecorView(), "এখনো কোনো বই নেই"));
+        render(a, "/home/hatch/workspace/book-app/test-render-empty-bn.png");
+    }
+
+    @Test public void persistenceAndParsing() throws Exception {
+        Context ctx = RuntimeEnvironment.getApplication();
+        // theme/language persistence
+        ctx.getSharedPreferences("pathokbondhu", Context.MODE_PRIVATE).edit()
+                .putInt("theme", 2).putBoolean("lang_en", true)
+                .putFloat("font_sp", 22f).commit();
+        assertEquals(2, ctx.getSharedPreferences("pathokbondhu", Context.MODE_PRIVATE)
+                .getInt("theme", -1));
+        // library progress/bookmark round-trip
+        List<Books.Book> seeded = seed(ctx);
+        seeded.get(0).scrollY = 1234;
+        seeded.get(0).progress = 0.55;
+        seeded.get(0).bookmarks.add(new int[]{1234});
+        seeded.get(0).bookmarkLabels.add("55%");
+        Books.save(ctx, seeded);
+        List<Books.Book> loaded = Books.load(ctx);
+        assertEquals(4, loaded.size());
+        Books.Book first = Books.find(loaded, "s1");
+        assertNotNull(first);
+        assertEquals(1234, first.scrollY);
+        assertEquals(0.55, first.progress, 0.001);
+        assertTrue(first.fav);
+        assertEquals(1, first.bookmarks.size());
+        assertEquals("গল্পগুচ্ছ", Books.recent(loaded, 10).get(0).title);
+
+        // online parsing on saved live samples
+        String wikiJson = Extract.readTextFile(new File(TESTDATA, "wikisource-search.json"));
+        List<Online.Item> wiki = Online.parseWikisourceSearch(wikiJson);
+        assertFalse(wiki.isEmpty());
+        assertTrue(wiki.get(0).title.contains("গল্পগুচ্ছ"));
+        String gutJson = Extract.readTextFile(new File(TESTDATA, "gutendex.json"));
+        List<Online.Item> gut = Online.parseGutendex(gutJson);
+        assertFalse(gut.isEmpty());
+        assertTrue(gut.get(0).title.contains("Pride and Prejudice"));
+        assertTrue(gut.get(0).ref.startsWith("http"));
+        assertTrue(gut.get(0).author.contains("Austen"));
+        System.out.println("PERSIST+PARSE OK wiki=" + wiki.size() + " gut=" + gut.size());
+    }
+}

@@ -1,0 +1,57 @@
+# পাঠকবন্ধু / PathokBondhu 📚
+
+**Developed by Krishna Dhar**
+
+বাংলা + English বই পড়ার অ্যান্ড্রয়েড অ্যাপ। নিজের ডাউনলোড করা বইও পড়া যাবে,
+আবার অনলাইনে ফ্রি বইও পড়া যাবে।
+
+An Android book-reading app in Bengali + English. Read your own downloaded
+books, and free books online, in one place.
+
+## যা যা আছে / Features
+
+- **আমার বই / My books** — ফোন থেকে বই যোগ করো, অ্যাপের ভেতরে সেভ থাকে।
+  Add books from your phone; they are copied into the app and stay there.
+- **সব ধরনের ফরম্যাট / All common formats** — PDF, EPUB, TXT, FB2, HTML,
+  DOCX, RTF, MOBI, CBZ (কমিক)। AZW3/KF8, CBR, DJVU এখনো চলবে না — অ্যাপ
+  সহজ ভাষায় জানিয়ে দেবে। (AZW3/KF8, CBR and DJVU are not supported yet;
+  the app says so plainly instead of crashing. DRM-protected MOBI also
+  cannot be opened.)
+- **অনলাইন লাইব্রেরি / Online library** — বাংলা উইকিসংকলন (ফ্রি বাংলা বই,
+  EPUB হিসেবে সেভ হয়) ও Project Gutenberg (ফ্রি ইংরেজি বই)। শুধু ফ্রি /
+  পাবলিক-ডোমেইন বই। Bangla Wikisource (saved as EPUB) and Project
+  Gutenberg. Free / public-domain books only.
+- **৩টা থিম / 3 themes** — A কালো প্রিমিয়াম (Black Premium),
+  B সাদা-কালো মিনিমাল (White-Black Minimal),
+  C কাগজের উষ্ণ (Warm Paper — চোখের জন্য সবচেয়ে আরামদায়ক / easiest on the eyes).
+- **বাংলা | EN** — পুরো অ্যাপ দুই ভাষাতেই, পছন্দ মনে থাকে।
+  Whole UI in both languages, choice remembered.
+- পড়ার অগ্রগতি, শেষ পাতা/জায়গা, বুকমার্ক, পছন্দের বই, ফন্ট বড়-ছোট —
+  সব মনে থাকে। Reading progress, last position, bookmarks, favorites,
+  font size — all remembered.
+- **অটো-আপডেট / Auto-update** — নতুন সংস্করণ এলে অ্যাপ নিজে জানিয়ে দেবে
+  (GitHub Releases থেকে)। The app checks GitHub Releases for updates.
+
+## সীমাবদ্ধতা / Limitations
+
+- EPUB-এর ছবি দেখায় না, শুধু লেখা। EPUB shows text only, no images.
+- PDF/CBZ-তে জুম নেই, পাতা ধরে ধরে পড়া। No pinch zoom in PDF/CBZ yet.
+- Google Drive / Dropbox পরে আসবে। Coming later.
+
+## ইনস্টল / Install
+
+Releases থেকে সর্বশেষ `PathokBondhu-X.Y.apk` নামিয়ে ইনস্টল করো
+(Android 7.0+)। Download the latest `PathokBondhu-X.Y.apk` from Releases
+and install it (Android 7.0+).
+
+## বানানো / Building
+
+Plain Java Android (no dependencies), minSdk 24 / targetSdk 34.
+`./build-manual.sh <versionName> <versionCode>` builds and signs the APK
+(signing key stays private, never in this repo). Legacy launcher PNGs:
+`python3 make_icons.py`. Tests: `testdata/` JVM harness +
+`app/src/test/` Robolectric renders.
+
+---
+
+**Developed by Krishna Dhar** · Khagrachari, Bangladesh
