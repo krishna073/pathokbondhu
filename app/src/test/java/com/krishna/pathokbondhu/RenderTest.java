@@ -24,7 +24,7 @@ import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34, qualifiers = "w412dp-h915dp-xxhdpi",
-        manifest = "/home/hatch/workspace/book-app/.build/build7/AndroidManifest.xml",
+        manifest = "/home/hatch/workspace/book-app/.build/build8/AndroidManifest.xml",
         resourceDir = "/home/hatch/workspace/book-app/app/src/main/res")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class RenderTest {
@@ -203,7 +203,7 @@ public class RenderTest {
                 a.show(MainActivity.SCREEN_SETTINGS);
                 ShadowLooper.idleMainLooper();
                 assertNotNull(findText(a.getWindow().getDecorView(), "Developed by Krishna Dhar"));
-                assertNotNull(findText(a.getWindow().getDecorView(), "1.6"));
+                assertNotNull(findText(a.getWindow().getDecorView(), "1.7"));
                 assertNotNull("storage card missing", findText(
                         a.getWindow().getDecorView(), en ? "Storage" : "জায়গা"));
                 assertNotNull("autoscan toggle missing", findText(
@@ -749,5 +749,152 @@ public class RenderTest {
         assertNotNull("owned label", findText(decor, "লাইব্রেরিতে আছে"));
         assertNotNull("download label", findText(decor, "নামাও"));
         render(a, "/home/hatch/workspace/book-app/test-render-online-gutenberg-bn.png");
+    }
+
+    static void deleteTree(File f) {
+        if (f.isDirectory()) {
+            File[] kids = f.listFiles();
+            if (kids != null) for (File k : kids) deleteTree(k);
+        }
+        f.delete();
+    }
+
+    /** Wipe prefs + library so the next launch is a fresh install. */
+    static void wipeToFresh(Context ctx) {
+        ctx.getSharedPreferences("pathokbondhu", Context.MODE_PRIVATE)
+                .edit().clear().commit();
+        new File(ctx.getFilesDir(), "library.json").delete();
+        deleteTree(new File(ctx.getFilesDir(), "books"));
+        deleteTree(new File(ctx.getFilesDir(), "covers"));
+    }
+
+    static android.content.SharedPreferences namePrefs(Context ctx) {
+        return ctx.getSharedPreferences("pathokbondhu", Context.MODE_PRIVATE);
+    }
+
+    static void advancePastPrompt() {
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(
+                java.time.Duration.ofSeconds(2));
+        ShadowLooper.idleMainLooper();
+    }
+
+    @Test public void namePromptOnceUpgradeAndSettings() throws Exception {
+        Context ctx = RuntimeEnvironment.getApplication();
+
+        // ---- fresh install: asked once, typed name greets, never again
+        wipeToFresh(ctx);
+        org.robolectric.android.controller.ActivityController<MainActivity> c1 =
+                Robolectric.buildActivity(MainActivity.class)
+                        .create().start().resume().visible();
+        MainActivity a1 = c1.get();
+        advancePastPrompt();
+        android.app.AlertDialog dlg =
+                org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+        assertNotNull("fresh install name prompt missing", dlg);
+        assertTrue("name prompt showing", dlg.isShowing());
+        View dlgDecor = dlg.getWindow().getDecorView();
+        assertNotNull("prompt title", findText(dlgDecor, "স্বাগতম"));
+        assertNotNull("prompt only-once line",
+                findText(dlgDecor, "শুধু এই একবারই জিজ্ঞেস করবো"));
+        assertNotNull("prompt skip", findText(dlgDecor, "বাদ দাও"));
+        android.widget.EditText input = (android.widget.EditText)
+                findByClass(dlgDecor, android.widget.EditText.class);
+        assertNotNull("prompt input", input);
+        renderView(dlgDecor,
+                "/home/hatch/workspace/book-app/test-render-name-prompt-bn.png");
+        input.setText("রহিম");
+        findText(dlgDecor, "ঠিক আছে").performClick();
+        ShadowLooper.idleMainLooper();
+        assertFalse("prompt dismissed", dlg.isShowing());
+        assertTrue(namePrefs(ctx).getBoolean("name_asked", false));
+        assertFalse(namePrefs(ctx).getBoolean("name_legacy", true));
+        assertEquals("রহিম", namePrefs(ctx).getString("user_name", ""));
+        assertNotNull("greeting says typed name",
+                findText(a1.getWindow().getDecorView(), ", রহিম"));
+        c1.pause().stop().destroy();
+        // later opens: no prompt ever again
+        org.robolectric.android.controller.ActivityController<MainActivity> c2 =
+                Robolectric.buildActivity(MainActivity.class)
+                        .create().start().resume().visible();
+        advancePastPrompt();
+        android.app.AlertDialog dlg2 =
+                org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+        assertTrue("no second prompt", dlg2 == null || !dlg2.isShowing());
+        assertNotNull("name remembered",
+                findText(c2.get().getWindow().getDecorView(), ", রহিম"));
+        c2.pause().stop().destroy();
+
+        // ---- fresh install + skip: no name, still never asked again
+        wipeToFresh(ctx);
+        org.robolectric.android.controller.ActivityController<MainActivity> c3 =
+                Robolectric.buildActivity(MainActivity.class)
+                        .create().start().resume().visible();
+        advancePastPrompt();
+        android.app.AlertDialog skipDlg =
+                org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+        assertNotNull(skipDlg);
+        assertTrue(skipDlg.isShowing());
+        findText(skipDlg.getWindow().getDecorView(), "বাদ দাও").performClick();
+        ShadowLooper.idleMainLooper();
+        assertTrue(namePrefs(ctx).getBoolean("name_asked", false));
+        assertEquals("", namePrefs(ctx).getString("user_name", "x"));
+        View home3 = c3.get().getWindow().getDecorView();
+        assertNotNull("greeting without name", findText(home3, "শুভ"));
+        assertNull("no Krishna after skip", findText(home3, "কৃষ্ণ"));
+        c3.pause().stop().destroy();
+        org.robolectric.android.controller.ActivityController<MainActivity> c4 =
+                Robolectric.buildActivity(MainActivity.class)
+                        .create().start().resume().visible();
+        advancePastPrompt();
+        android.app.AlertDialog dlg4 =
+                org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+        assertTrue("skip never asked again", dlg4 == null || !dlg4.isShowing());
+        c4.pause().stop().destroy();
+
+        // ---- upgrade from v1.6: no prompt, Krishna / কৃষ্ণ kept
+        wipeToFresh(ctx);
+        namePrefs(ctx).edit().putBoolean("lang_en", false).putInt("theme", 0)
+                .putBoolean("nocopy_migration_done", true).commit();
+        seed(ctx);
+        org.robolectric.android.controller.ActivityController<MainActivity> c5 =
+                Robolectric.buildActivity(MainActivity.class)
+                        .create().start().resume().visible();
+        MainActivity a5 = c5.get();
+        advancePastPrompt();
+        android.app.AlertDialog dlg5 =
+                org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+        assertTrue("upgrade gets no prompt", dlg5 == null || !dlg5.isShowing());
+        assertTrue(namePrefs(ctx).getBoolean("name_asked", false));
+        assertTrue("upgrade legacy seeded",
+                namePrefs(ctx).getBoolean("name_legacy", false));
+        assertNotNull("upgrade greeting keeps কৃষ্ণ",
+                findText(a5.getWindow().getDecorView(), ", কৃষ্ণ"));
+
+        // ---- settings: name editable, then clearable
+        a5.show(MainActivity.SCREEN_SETTINGS);
+        ShadowLooper.idleMainLooper();
+        View setDecor = a5.getWindow().getDecorView();
+        assertNotNull("settings name card", findText(setDecor, "তোমার নাম"));
+        android.widget.EditText nameInput = (android.widget.EditText)
+                findByClass(setDecor, android.widget.EditText.class);
+        assertNotNull(nameInput);
+        assertEquals("কৃষ্ণ", nameInput.getText().toString());
+        render(a5, "/home/hatch/workspace/book-app/test-render-settings-name-bn.png");
+        nameInput.setText("প্রিয়া");
+        findText(setDecor, "সেভ করো").performClick();
+        ShadowLooper.idleMainLooper();
+        assertEquals("প্রিয়া", namePrefs(ctx).getString("user_name", ""));
+        assertFalse(namePrefs(ctx).getBoolean("name_legacy", true));
+        assertNotNull("greeting uses edited name",
+                findText(a5.getWindow().getDecorView(), ", প্রিয়া"));
+        a5.show(MainActivity.SCREEN_SETTINGS);
+        ShadowLooper.idleMainLooper();
+        findText(a5.getWindow().getDecorView(), "মুছে ফেলো").performClick();
+        ShadowLooper.idleMainLooper();
+        assertEquals("", namePrefs(ctx).getString("user_name", "x"));
+        assertNull("cleared name gone from greeting",
+                findText(a5.getWindow().getDecorView(), ", প্রিয়া"));
+        c5.pause().stop().destroy();
+        System.out.println("NAME PROMPT ONCE + UPGRADE + SETTINGS OK");
     }
 }

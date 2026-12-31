@@ -8,6 +8,7 @@ import com.krishna.pathokbondhu.ReaderTools;
 import com.krishna.pathokbondhu.Stats;
 import com.krishna.pathokbondhu.Swipe;
 import com.krishna.pathokbondhu.UpdateCheck;
+import com.krishna.pathokbondhu.GreetingName;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -495,6 +496,67 @@ public class TestMain {
         check("flipAuthor", Online.flipAuthor("Austen, Jane").equals("Jane Austen")
                 && Online.flipAuthor("Homer").equals("Homer")
                 && Online.flipAuthor("").equals(""), "");
+
+        // ---- v1.7 greeting name: ask once, only on fresh install ----
+        // fresh install, never asked -> prompt
+        GreetingName.Decision fresh = GreetingName.decide(false, false, false);
+        check("name fresh prompts once", fresh.prompt && !fresh.legacy, "");
+        // after answering (typed or skipped) -> never again, even though
+        // the install now counts as existing
+        check("name answered never again",
+                !GreetingName.decide(true, false, true).prompt
+                        && !GreetingName.decide(true, false, false).prompt, "");
+        // upgrade (existing prefs/library) -> no prompt, legacy Krishna kept
+        GreetingName.Decision up = GreetingName.decide(false, false, true);
+        check("name upgrade no prompt legacy", !up.prompt && up.legacy, "");
+        // seeded upgrade on later opens stays legacy, still no prompt
+        GreetingName.Decision up2 = GreetingName.decide(true, true, true);
+        check("name upgrade seeded stays", !up2.prompt && up2.legacy, "");
+        // legacy greeting per language, all time bands as before
+        check("name legacy greeting bn/en",
+                GreetingName.greeting(9, false, true, "").equals("শুভ সকাল, কৃষ্ণ")
+                        && GreetingName.greeting(13, false, true, "").equals("শুভ দুপুর, কৃষ্ণ")
+                        && GreetingName.greeting(16, false, true, "").equals("শুভ বিকেল, কৃষ্ণ")
+                        && GreetingName.greeting(19, false, true, "").equals("শুভ সন্ধ্যা, কৃষ্ণ")
+                        && GreetingName.greeting(23, false, true, "").equals("শুভ রাত্রি, কৃষ্ণ")
+                        && GreetingName.greeting(9, true, true, "").equals("Good morning, Krishna")
+                        && GreetingName.greeting(13, true, true, "").equals("Good afternoon, Krishna")
+                        && GreetingName.greeting(19, true, true, "").equals("Good evening, Krishna")
+                        && GreetingName.greeting(23, true, true, "").equals("Good evening, Krishna"),
+                GreetingName.greeting(19, false, true, ""));
+        // typed name stored as typed, used in both languages
+        check("name typed greeting bn/en",
+                GreetingName.greeting(19, false, false, "রহিম").equals("শুভ সন্ধ্যা, রহিম")
+                        && GreetingName.greeting(9, true, false, "Priya").equals("Good morning, Priya")
+                        && GreetingName.greeting(9, false, false, "Priya").equals("শুভ সকাল, Priya"),
+                "");
+        // skip / cleared name -> greeting without a name
+        check("name skip greeting no name",
+                GreetingName.greeting(19, false, false, "").equals("শুভ সন্ধ্যা")
+                        && GreetingName.greeting(9, true, false, "   ").equals("Good morning")
+                        && GreetingName.greeting(9, true, false, null).equals("Good morning"),
+                "");
+        // clean: trim, collapse whitespace/newlines, cap length
+        check("name clean",
+                GreetingName.clean("  রহিম   উদ্দিন \n").equals("রহিম উদ্দিন")
+                        && GreetingName.clean(null).equals("")
+                        && GreetingName.clean(new String(new char[60])
+                                .replace('\0', 'x')).length() == 40,
+                GreetingName.clean("  রহিম   উদ্দিন \n"));
+        // settings: saving the legacy name unchanged keeps per-language
+        // default; any edit (incl. clear) leaves legacy behind
+        check("name legacy unchanged in settings",
+                GreetingName.legacyUnchanged(true, "Krishna")
+                        && GreetingName.legacyUnchanged(true, "কৃষ্ণ")
+                        && !GreetingName.legacyUnchanged(true, "রহিম")
+                        && !GreetingName.legacyUnchanged(true, "")
+                        && !GreetingName.legacyUnchanged(false, "Krishna"),
+                "");
+        check("name display legacy vs typed",
+                GreetingName.displayName(true, "ignored", false).equals("কৃষ্ণ")
+                        && GreetingName.displayName(true, "ignored", true).equals("Krishna")
+                        && GreetingName.displayName(false, " রহিম ", true).equals("রহিম"),
+                "");
 
         System.out.println("RESULT pass=" + pass + " fail=" + fail);
         if (fail > 0) System.exit(1);

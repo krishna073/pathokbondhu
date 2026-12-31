@@ -50,6 +50,13 @@ books, and free books online, in one place.
   EPUB হিসেবে সেভ হয়) ও Project Gutenberg (ফ্রি ইংরেজি বই)। শুধু ফ্রি /
   পাবলিক-ডোমেইন বই। Bangla Wikisource (saved as EPUB) and Project
   Gutenberg. Free / public-domain books only.
+- **জনপ্রিয় বইয়ের তাক / Popular shelf** (v1.6) — অনলাইন ট্যাব খুললেই
+  জনপ্রিয় বই সাজানো থাকে, খোঁজা লাগে না। Popular books are already
+  there when the Online tab opens, no searching needed.
+- **শুভেচ্ছায় নিজের নাম / Your name in the greeting** (v1.7) — নতুন
+  ইনস্টলে প্রথমবারই শুধু একবার নাম জিজ্ঞেস করে, তারপর আর নয়; সেটিংস
+  থেকে বদলানো যায়। A fresh install asks your name once, the first
+  time only, and never again; change it anytime in Settings.
 - **৩টা থিম / 3 themes** — A কালো প্রিমিয়াম (Black Premium),
   B সাদা-কালো মিনিমাল (White-Black Minimal),
   C কাগজের উষ্ণ (Warm Paper — চোখের জন্য সবচেয়ে আরামদায়ক / easiest on the eyes).

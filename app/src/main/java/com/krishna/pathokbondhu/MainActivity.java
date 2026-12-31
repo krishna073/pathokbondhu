@@ -48,8 +48,10 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * পাঠকবন্ধু / PathokBondhu v1.6 — popular online shelf, real covers, black-gold logo, auto-scan,
- * swipe page-turn, brightness, auto-scroll, stats, no-copy reference books.
+ * পাঠকবন্ধু / PathokBondhu v1.7 — greeting says the reader's own name
+ * (asked once on fresh install, never on upgrade), popular online shelf,
+ * real covers, black-gold logo, auto-scan, swipe page-turn, brightness,
+ * auto-scroll, stats, no-copy reference books.
  * Own PDF/EPUB/TXT + free online books (Bangla Wikisource, Gutenberg).
  * Plain Android views, no dependencies. Three themes, বাংলা | EN.
  */
@@ -142,9 +144,34 @@ public class MainActivity extends Activity {
     private String t(String bn, String en) { return en() ? en : bn; }
     private float fontSp() { return prefs.getFloat("font_sp", 19f); }
 
+    /** Did this phone already have the app before v1.7? Checked before any
+     *  pref/file writes in onCreate, so a fresh install is not mistaken
+     *  for an upgrade by the migration flags written below. */
+    private boolean existingInstall() {
+        if (!prefs.getAll().isEmpty()) return true;
+        if (new File(getFilesDir(), "library.json").exists()) return true;
+        for (String dir : new String[]{"books", "covers"}) {
+            File[] kids = new File(getFilesDir(), dir).listFiles();
+            if (kids != null && kids.length > 0) return true;
+        }
+        return false;
+    }
+
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         prefs = getSharedPreferences("pathokbondhu", MODE_PRIVATE);
+        // v1.7 greeting name: fresh install asks once, upgrade never asks
+        // and keeps Krishna / কৃষ্ণ (see GreetingName).
+        GreetingName.Decision nameDecision = GreetingName.decide(
+                prefs.getBoolean("name_asked", false),
+                prefs.getBoolean("name_legacy", false),
+                existingInstall());
+        if (!nameDecision.prompt
+                && !prefs.getBoolean("name_asked", false)) {
+            // upgrade seed: mark answered so the prompt can never appear
+            prefs.edit().putBoolean("name_asked", true)
+                    .putBoolean("name_legacy", nameDecision.legacy).apply();
+        }
         books = Books.load(this);
         // v1.5: switch copy-books to reading the phone's original file and
         // delete the duplicate app copies (verified originals only).
@@ -155,7 +182,10 @@ public class MainActivity extends Activity {
         // v1.1: covers for books added before this update, generated in background
         Covers.ensureAll(this, books, null);
         show(SCREEN_HOME);
-        if (firstMig && (mig.switched > 0 || mig.kept > 0)) {
+        if (nameDecision.prompt) {
+            // শুধু প্রথমবার: answered once, never asked again
+            ui.postDelayed(this::showNamePrompt, 500);
+        } else if (firstMig && (mig.switched > 0 || mig.kept > 0)) {
             ui.postDelayed(() -> showMigrationDialog(mig), 600);
         } else if (!firstMig && mig.freedBytes > 0) {
             ui.postDelayed(() -> toast(t(
@@ -391,16 +421,72 @@ public class MainActivity extends Activity {
 
     private String greeting() {
         int hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);
-        if (en()) {
-            if (hour < 12) return "Good morning, Krishna";
-            if (hour < 17) return "Good afternoon, Krishna";
-            return "Good evening, Krishna";
-        }
-        if (hour < 12) return "শুভ সকাল, কৃষ্ণ";
-        if (hour < 15) return "শুভ দুপুর, কৃষ্ণ";
-        if (hour < 18) return "শুভ বিকেল, কৃষ্ণ";
-        if (hour < 21) return "শুভ সন্ধ্যা, কৃষ্ণ";
-        return "শুভ রাত্রি, কৃষ্ণ";
+        return GreetingName.greeting(hour, en(),
+                prefs.getBoolean("name_legacy", false),
+                prefs.getString("user_name", ""));
+    }
+
+    /** Save the greeting name answer. Asked is set either way (typed or
+     *  skipped), so the prompt never comes back. Local only. */
+    private void saveName(String raw, boolean legacy) {
+        prefs.edit().putBoolean("name_asked", true)
+                .putBoolean("name_legacy", legacy)
+                .putString("user_name", GreetingName.clean(raw))
+                .apply();
+    }
+
+    /** One-time first-open prompt (fresh install only). */
+    private void showNamePrompt() {
+        if (isFinishing()) return;
+        Pal p = pal();
+        LinearLayout box = column();
+        box.setBackground(rounded(p.card, p.line, 20));
+        box.setPadding(dp(22), dp(20), dp(22), dp(18));
+        box.addView(tv(t("স্বাগতম!", "Welcome!"), 22, p.ink, true));
+        box.addView(spacer(8));
+        box.addView(tv(t("শুভেচ্ছায় তোমার নাম বলতে চাই। তোমার নাম কি?\n"
+                        + "শুধু এই একবারই জিজ্ঞেস করবো।",
+                "I'd like to greet you by name. What's your name?\n"
+                        + "I'll only ask this once."), 15, p.mut, false));
+        box.addView(spacer(16));
+        EditText input = new EditText(this);
+        input.setHint(t("তোমার নাম লেখো...", "Type your name..."));
+        input.setSingleLine(true);
+        input.setTextSize(17);
+        input.setTextColor(p.ink);
+        input.setHintTextColor(p.mut);
+        input.setBackground(rounded(p.bg, p.line, 14));
+        input.setPadding(dp(16), dp(13), dp(16), dp(13));
+        box.addView(input, lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        box.addView(spacer(18));
+        LinearLayout btns = row();
+        AlertDialog[] holder = new AlertDialog[1];
+        TextView skip = pillButton(t("বাদ দাও", "Skip"), false, v -> {
+            saveName("", false);
+            if (holder[0] != null) holder[0].dismiss();
+            show(screen);
+        });
+        btns.addView(skip);
+        View gap = new View(this);
+        btns.addView(gap, lp(dp(12), 1));
+        TextView ok = pillButton(t("ঠিক আছে", "OK"), true, v -> {
+            saveName(input.getText().toString(), false);
+            if (holder[0] != null) holder[0].dismiss();
+            show(screen);
+        });
+        btns.addView(ok, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT));
+        ((LinearLayout.LayoutParams) ok.getLayoutParams()).weight = 1;
+        box.addView(btns);
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setView(box)
+                .setCancelable(false)
+                .create();
+        holder[0] = dlg;
+        dlg.show();
+        if (dlg.getWindow() != null)
+            dlg.getWindow().setBackgroundDrawable(
+                    new android.graphics.drawable.ColorDrawable(0));
     }
 
     private View header() {
@@ -1880,6 +1966,52 @@ public class MainActivity extends Activity {
     private void buildSettings(LinearLayout content) {
         Pal p = pal();
         content.addView(statsCard());
+
+        // v1.7: greeting name, editable anytime (change or clear)
+        LinearLayout nameCard = card();
+        nameCard.addView(sectionHead(t("তোমার নাম", "Your name"), null));
+        nameCard.addView(spacer(6));
+        nameCard.addView(tv(t("শুভেচ্ছায় এই নামটাই বলা হবে। খালি রাখলে নাম ছাড়াই শুভেচ্ছা আসবে।",
+                "The greeting uses this name. Leave it empty for no name."),
+                13, p.mut, false));
+        nameCard.addView(spacer(12));
+        boolean legacy = prefs.getBoolean("name_legacy", false);
+        EditText nameInput = new EditText(this);
+        nameInput.setText(GreetingName.displayName(legacy,
+                prefs.getString("user_name", ""), en()));
+        nameInput.setHint(t("তোমার নাম লেখো...", "Type your name..."));
+        nameInput.setSingleLine(true);
+        nameInput.setTextSize(17);
+        nameInput.setTextColor(p.ink);
+        nameInput.setHintTextColor(p.mut);
+        nameInput.setBackground(rounded(p.bg, p.line, 14));
+        nameInput.setPadding(dp(16), dp(13), dp(16), dp(13));
+        nameCard.addView(nameInput, lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        nameCard.addView(spacer(12));
+        LinearLayout nameBtns = row();
+        TextView clearName = pillButton(t("মুছে ফেলো", "Clear"), false, v -> {
+            saveName("", false);
+            toast(t("নাম মুছে গেছে।", "Name cleared."));
+            show(SCREEN_SETTINGS);
+        });
+        nameBtns.addView(clearName);
+        View nameGap = new View(this);
+        nameBtns.addView(nameGap, lp(dp(12), 1));
+        TextView saveNameBtn = pillButton(t("সেভ করো", "Save"), true, v -> {
+            String typed = nameInput.getText().toString();
+            if (GreetingName.legacyUnchanged(legacy, typed)) {
+                saveName("", true); // Krishna / কৃষ্ণ default stays per language
+            } else {
+                saveName(typed, false);
+            }
+            toast(t("নাম সেভ হয়েছে।", "Name saved."));
+            show(SCREEN_SETTINGS);
+        });
+        nameBtns.addView(saveNameBtn, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT));
+        ((LinearLayout.LayoutParams) saveNameBtn.getLayoutParams()).weight = 1;
+        nameCard.addView(nameBtns);
+        content.addView(nameCard);
         LinearLayout themeCard = card();
         themeCard.addView(sectionHead(t("থিম", "Theme"), null));
         themeCard.addView(spacer(6));
