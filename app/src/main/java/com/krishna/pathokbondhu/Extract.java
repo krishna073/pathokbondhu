@@ -495,10 +495,10 @@ public final class Extract {
             int[] rec = mobiRecordOffsets(data);
             if (rec.length < 2) return "";
             int r0 = rec[0];
-            // MOBI header starts at r0+16; full name offset/length at +84/+88 of MOBI header
-            if (data.length < r0 + 16 + 92) return "";
-            long nameOff = u32(data, r0 + 16 + 84);
-            long nameLen = u32(data, r0 + 16 + 88);
+            // Full name offset/length at record0+84/+88 (MOBI spec)
+            if (data.length < r0 + 92) return "";
+            long nameOff = u32(data, r0 + 84);
+            long nameLen = u32(data, r0 + 88);
             if (nameLen <= 0 || nameLen > 512 || r0 + nameOff + nameLen > data.length) return "";
             byte[] nb = new byte[(int) nameLen];
             System.arraycopy(data, (int) (r0 + nameOff), nb, 0, (int) nameLen);
@@ -539,7 +539,9 @@ public final class Extract {
         long encoding = 1252;
         int extraFlags = 0;
         if (data.length >= r0 + 16 + 16) encoding = u32(data, r0 + 16 + 12);
-        if (data.length >= r0 + 16 + 244) extraFlags = u16(data, r0 + 16 + 240);
+        // Extra data flags: u16 at record0+242, valid when MOBI header >= 228 bytes
+        long mobiHeaderLen = data.length >= r0 + 24 ? u32(data, r0 + 20) : 0;
+        if (mobiHeaderLen >= 228 && data.length >= r0 + 244) extraFlags = u16(data, r0 + 242);
         if (compression == 17480) {
             throw new Unsupported(
                     "এই MOBI বইয়ের ভেতরের চাপ (HUFF) পাঠকবন্ধু এখনো খুলতে পারে না। EPUB সংস্করণ থাকলে সেটা যোগ করো।",
@@ -688,6 +690,349 @@ public final class Extract {
             }
         }
         return a.length() - b.length();
+    }
+
+
+    // ---------- Covers (v1.1: the book's own cover image) ----------
+    public static boolean isImageName(String name) {
+        String low = name.toLowerCase();
+        return low.endsWith(".jpg") || low.endsWith(".jpeg") || low.endsWith(".png")
+                || low.endsWith(".gif") || low.endsWith(".webp") || low.endsWith(".bmp");
+    }
+
+    /** Raw cover image bytes for a book, or null if the book has none. Never throws. */
+    public static byte[] coverBytes(File f, String type) {
+        try {
+            switch (type) {
+                case "epub": return epubCoverBytes(f);
+                case "cbz": {
+                    List<String> pages = cbzPageNames(f);
+                    return pages.isEmpty() ? null : cbzPageBytes(f, pages.get(0));
+                }
+                case "fb2": return fb2CoverBytes(f);
+                case "docx": return docxCoverBytes(f);
+                case "mobi": return mobiCoverBytes(f);
+                default: return null; // pdf handled by PdfRenderer; txt/html/rtf: generated
+            }
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static byte[] zipEntryBytes(File f, String wanted) throws IOException {
+        try (ZipInputStream zis = new ZipInputStream(new FileInputStream(f))) {
+            ZipEntry e;
+            while ((e = zis.getNextEntry()) != null) {
+                if (!e.isDirectory() && e.getName().replace('\\', '/').equals(wanted))
+                    return readAll(zis, 16L * 1024 * 1024);
+            }
+        }
+        return null;
+    }
+
+    private static List<String> zipEntryNames(File f) throws IOException {
+        List<String> names = new ArrayList<>();
+        try (ZipInputStream zis = new ZipInputStream(new FileInputStream(f))) {
+            ZipEntry e;
+            while ((e = zis.getNextEntry()) != null)
+                if (!e.isDirectory()) names.add(e.getName().replace('\\', '/'));
+        }
+        return names;
+    }
+
+    static final class ManifestItem {
+        String id, href, mediaType, properties;
+    }
+
+    private static List<ManifestItem> opfManifest(String opf, String base) {
+        List<ManifestItem> items = new ArrayList<>();
+        Matcher m = Pattern.compile("<item\\b[^>]*>", Pattern.CASE_INSENSITIVE).matcher(opf);
+        while (m.find()) {
+            String tag = m.group();
+            ManifestItem it = new ManifestItem();
+            it.id = attr(tag, "id");
+            String href = attr(tag, "href");
+            it.href = href == null ? null : resolve(base, href);
+            it.mediaType = attr(tag, "media-type");
+            it.properties = attr(tag, "properties");
+            if (it.href != null) items.add(it);
+        }
+        return items;
+    }
+
+    /** EPUB cover: meta name=cover, properties=cover-image, guide cover, first image. */
+    public static byte[] epubCoverBytes(File f) throws IOException {
+        Map<String, byte[]> text = unzip(f, 8L * 1024 * 1024);
+        String opfPath = findOpfPath(text);
+        String coverPath = null;
+        if (opfPath != null && text.containsKey(opfPath)) {
+            String opf = decodeText(text.get(opfPath));
+            String base = dirOf(opfPath);
+            List<ManifestItem> items = opfManifest(opf, base);
+            Map<String, ManifestItem> byId = new HashMap<>();
+            for (ManifestItem it : items) if (it.id != null) byId.put(it.id, it);
+            // 1) <meta name="cover" content="id"/>
+            Matcher meta = Pattern.compile("<meta\\b[^>]*>", Pattern.CASE_INSENSITIVE).matcher(opf);
+            while (meta.find() && coverPath == null) {
+                String tag = meta.group();
+                if ("cover".equalsIgnoreCase(attr(tag, "name"))) {
+                    ManifestItem it = byId.get(attr(tag, "content"));
+                    if (it != null) coverPath = it.href;
+                }
+            }
+            // 2) properties="cover-image"
+            if (coverPath == null) for (ManifestItem it : items) {
+                if (it.properties != null && it.properties.contains("cover-image")) {
+                    coverPath = it.href; break;
+                }
+            }
+            // 3) guide reference type="cover" (image, or cover page xhtml with <img>)
+            if (coverPath == null) {
+                Matcher refs = Pattern.compile("<reference\\b[^>]*>", Pattern.CASE_INSENSITIVE).matcher(opf);
+                while (refs.find()) {
+                    String tag = refs.group();
+                    String typeAttr = attr(tag, "type");
+                    if (typeAttr != null && typeAttr.toLowerCase().contains("cover")) {
+                        String href = attr(tag, "href");
+                        if (href != null) {
+                            String resolved = resolve(base, href);
+                            if (isImageName(resolved)) coverPath = resolved;
+                            else {
+                                byte[] page = text.get(resolved);
+                                if (page != null) coverPath = firstImgSrc(
+                                        decodeText(page), dirOf(resolved));
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+            // 4) manifest image whose name/id says cover, else first manifest image
+            if (coverPath == null) {
+                ManifestItem firstImage = null;
+                for (ManifestItem it : items) {
+                    boolean img = (it.mediaType != null && it.mediaType.startsWith("image/"))
+                            || isImageName(it.href);
+                    if (!img) continue;
+                    if (firstImage == null) firstImage = it;
+                    String probe = (it.id + " " + it.href).toLowerCase();
+                    if (probe.contains("cover")) { coverPath = it.href; break; }
+                }
+                if (coverPath == null && firstImage != null) coverPath = firstImage.href;
+            }
+        }
+        if (coverPath == null) {
+            // last resort: first image entry in the zip, cover-named first
+            String first = null;
+            for (String name : zipEntryNames(f)) {
+                if (!isImageName(name)) continue;
+                if (first == null) first = name;
+                if (name.toLowerCase().contains("cover")) { first = name; break; }
+            }
+            coverPath = first;
+        }
+        if (coverPath == null) return null;
+        byte[] bytes = zipEntryBytes(f, coverPath);
+        return (bytes != null && bytes.length > 0) ? bytes : null;
+    }
+
+    private static String firstImgSrc(String html, String baseDir) {
+        Matcher m = Pattern.compile("<(?:img|image)\\b[^>]*>", Pattern.CASE_INSENSITIVE).matcher(html);
+        while (m.find()) {
+            String tag = m.group();
+            String src = attr(tag, "src");
+            if (src == null) src = attr(tag, "xlink:href");
+            if (src == null) src = attr(tag, "href");
+            if (src != null && !src.startsWith("data:") && !src.startsWith("http"))
+                return resolve(baseDir, src);
+        }
+        return null;
+    }
+
+    /** FB2 cover: <coverpage><image href="#id"/></coverpage> + <binary id>. */
+    public static byte[] fb2CoverBytes(File f) throws IOException {
+        String xml = readTextFile(f);
+        String id = null;
+        Matcher cp = Pattern.compile("(?is)<coverpage>(.*?)</coverpage>").matcher(xml);
+        if (cp.find()) {
+            Matcher im = Pattern.compile("<image\\b[^>]*>", Pattern.CASE_INSENSITIVE)
+                    .matcher(cp.group(1));
+            if (im.find()) {
+                String href = attr(im.group(), "xlink:href");
+                if (href == null) href = attr(im.group(), "href");
+                if (href != null && href.startsWith("#")) id = href.substring(1);
+            }
+        }
+        Matcher bins = Pattern.compile(
+                "(?is)<binary\\b([^>]*)>(.*?)</binary>").matcher(xml);
+        String firstB64 = null;
+        while (bins.find()) {
+            String binId = attr("<binary" + bins.group(1) + ">", "id");
+            if (firstB64 == null) firstB64 = bins.group(2);
+            if (id != null && id.equals(binId)) return base64Decode(bins.group(2));
+        }
+        return firstB64 == null ? null : base64Decode(firstB64);
+    }
+
+    static byte[] base64Decode(String s) {
+        String clean = s.replaceAll("[^A-Za-z0-9+/=]", "");
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        int[] table = new int[128];
+        java.util.Arrays.fill(table, -1);
+        String alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        for (int i = 0; i < alpha.length(); i++) table[alpha.charAt(i)] = i;
+        int acc = 0, bits = 0;
+        for (int i = 0; i < clean.length(); i++) {
+            char c = clean.charAt(i);
+            if (c == '=') break;
+            if (c >= 128 || table[c] < 0) continue;
+            acc = (acc << 6) | table[c];
+            bits += 6;
+            if (bits >= 8) {
+                bits -= 8;
+                out.write((acc >> bits) & 0xFF);
+            }
+        }
+        byte[] b = out.toByteArray();
+        return b.length == 0 ? null : b;
+    }
+
+    /** DOCX cover: first embedded image under word/media/. */
+    public static byte[] docxCoverBytes(File f) throws IOException {
+        List<String> media = new ArrayList<>();
+        for (String name : zipEntryNames(f))
+            if (name.startsWith("word/media/") && isImageName(name)) media.add(name);
+        if (media.isEmpty()) return null;
+        java.util.Collections.sort(media, Extract::naturalCompare);
+        return zipEntryBytes(f, media.get(0));
+    }
+
+    /** MOBI cover: EXTH record 201 (cover offset) from first image record. */
+    public static byte[] mobiCoverBytes(File f) throws IOException {
+        byte[] data = readFileBytes(f, 128L * 1024 * 1024);
+        int[] rec = mobiRecordOffsets(data);
+        if (rec.length < 2) return null;
+        int r0 = rec[0];
+        if (data.length < r0 + 132) return null;
+        long headerLen = u32(data, r0 + 20);
+        long firstImage = u32(data, r0 + 108);
+        long exthFlags = u32(data, r0 + 128);
+        if (firstImage == 0xFFFFFFFFL || firstImage >= rec.length) return null;
+        long coverOffset = -1;
+        if ((exthFlags & 0x40) != 0) {
+            int exth = (int) (r0 + 16 + headerLen);
+            if (exth + 12 <= data.length
+                    && "EXTH".equals(new String(data, exth, 4, StandardCharsets.US_ASCII))) {
+                long exthLen = u32(data, exth + 4);
+                long count = u32(data, exth + 8);
+                int pos = exth + 12;
+                int end = (int) Math.min(data.length, exth + exthLen);
+                for (int i = 0; i < count && pos + 8 <= end; i++) {
+                    long type = u32(data, pos);
+                    long len = u32(data, pos + 4);
+                    if (len < 8 || pos + len > end) break;
+                    if ((type == 201 || type == 202) && len >= 12) {
+                        long v = u32(data, pos + 8);
+                        if (type == 201) coverOffset = v;
+                        else if (coverOffset < 0) coverOffset = v;
+                    }
+                    pos += len;
+                }
+            }
+        }
+        if (coverOffset < 0) return null;
+        long idx = firstImage + coverOffset;
+        if (idx < 0 || idx >= rec.length) return null;
+        int start = rec[(int) idx];
+        int end = (idx + 1 < rec.length) ? rec[(int) idx + 1] : data.length;
+        if (start < 0 || start >= data.length || end <= start) return null;
+        end = Math.min(end, data.length);
+        if (end - start > 16 * 1024 * 1024) return null;
+        byte[] img = new byte[end - start];
+        System.arraycopy(data, start, img, 0, img.length);
+        return looksLikeImage(img) ? img : null;
+    }
+
+    public static boolean looksLikeImage(byte[] b) {
+        if (b == null || b.length < 4) return false;
+        if ((b[0] & 0xFF) == 0xFF && (b[1] & 0xFF) == 0xD8) return true;        // JPEG
+        if ((b[0] & 0xFF) == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G') return true;
+        if (b[0] == 'G' && b[1] == 'I' && b[2] == 'F') return true;              // GIF
+        if (b[0] == 'B' && b[1] == 'M') return true;                             // BMP
+        return b.length > 12 && b[0] == 'R' && b[1] == 'I' && b[8] == 'W' && b[9] == 'E'; // WEBP
+    }
+
+    // ---------- EPUB reading blocks (text + inline images) ----------
+    public static final class Block {
+        public String text;      // non-null for text blocks
+        public byte[] image;     // non-null for image blocks
+        Block(String text, byte[] image) { this.text = text; this.image = image; }
+    }
+
+    /** Spine-ordered blocks; inline <img> become image blocks. Throws if corrupt. */
+    public static List<Block> epubBlocks(File f) throws IOException {
+        Map<String, byte[]> map = unzip(f, 32L * 1024 * 1024);
+        String opfPath = findOpfPath(map);
+        List<String> ordered = new ArrayList<>();
+        if (opfPath != null && map.containsKey(opfPath)) {
+            String opf = decodeText(map.get(opfPath));
+            String base = dirOf(opfPath);
+            Map<String, String> manifest = new HashMap<>();
+            for (ManifestItem it : opfManifest(opf, base))
+                if (it.id != null) manifest.put(it.id, it.href);
+            Matcher refs = Pattern.compile("<itemref\\b[^>]*>", Pattern.CASE_INSENSITIVE).matcher(opf);
+            while (refs.find()) {
+                String path = manifest.get(attr(refs.group(), "idref"));
+                if (path != null && map.containsKey(path)) ordered.add(path);
+            }
+        }
+        if (ordered.isEmpty()) {
+            List<String> keys = new ArrayList<>(map.keySet());
+            java.util.Collections.sort(keys);
+            for (String k : keys) {
+                String low = k.toLowerCase();
+                if (low.endsWith(".xhtml") || low.endsWith(".html") || low.endsWith(".htm"))
+                    ordered.add(k);
+            }
+        }
+        if (ordered.isEmpty()) throw new IOException("not-epub");
+        List<Block> blocks = new ArrayList<>();
+        Map<String, byte[]> imageCache = new HashMap<>();
+        Pattern imgTag = Pattern.compile("<(?:img|image)\\b[^>]*?/?>",
+                Pattern.CASE_INSENSITIVE);
+        for (String path : ordered) {
+            String html = decodeText(map.get(path));
+            String baseDir = dirOf(path);
+            Matcher m = imgTag.matcher(html);
+            int last = 0;
+            while (m.find()) {
+                addTextBlock(blocks, html.substring(last, m.start()));
+                String tag = m.group();
+                String src = attr(tag, "src");
+                if (src == null) src = attr(tag, "xlink:href");
+                if (src == null) src = attr(tag, "href");
+                if (src != null && !src.startsWith("data:") && !src.startsWith("http")) {
+                    String resolved = resolve(baseDir, src);
+                    byte[] img = imageCache.get(resolved);
+                    if (img == null && !imageCache.containsKey(resolved)) {
+                        img = zipEntryBytes(f, resolved);
+                        imageCache.put(resolved, img);
+                    }
+                    if (img != null && img.length > 0) blocks.add(new Block(null, img));
+                }
+                last = m.end();
+            }
+            addTextBlock(blocks, html.substring(last));
+        }
+        boolean anyText = false;
+        for (Block b : blocks) if (b.text != null && !b.text.trim().isEmpty()) anyText = true;
+        if (!anyText) throw new IOException("empty-epub");
+        return blocks;
+    }
+
+    private static void addTextBlock(List<Block> blocks, String html) {
+        String text = htmlToText(html).trim();
+        if (!text.isEmpty()) blocks.add(new Block(text, null));
     }
 
 }

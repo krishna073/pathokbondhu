@@ -15,7 +15,9 @@ import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.graphics.pdf.PdfRenderer;
 import android.provider.OpenableColumns;
+import android.text.Editable;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -39,7 +41,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * পাঠকবন্ধু / PathokBondhu v1.0 — book reader.
+ * পাঠকবন্ধু / PathokBondhu v1.1 — book reader with real covers.
  * Own PDF/EPUB/TXT + free online books (Bangla Wikisource, Gutenberg).
  * Plain Android views, no dependencies. Three themes, বাংলা | EN.
  */
@@ -78,9 +80,13 @@ public class MainActivity extends Activity {
     private Online.Call onlineCall;
 
     // reader state
+    private String homeQuery = "";
+    private String libQuery = "";
     private Books.Book readerBook;
     private ScrollView readerScroll;
+    private View readerContent;
     private TextView readerTextView;
+    private final List<TextView> readerTextViews = new ArrayList<>();
     private TextView readerProgressView;
     private PdfRenderer pdfRenderer;
     private ParcelFileDescriptor pdfFd;
@@ -100,6 +106,8 @@ public class MainActivity extends Activity {
         super.onCreate(saved);
         prefs = getSharedPreferences("pathokbondhu", MODE_PRIVATE);
         books = Books.load(this);
+        // v1.1: covers for books added before this update, generated in background
+        Covers.ensureAll(this, books, null);
         show(SCREEN_HOME);
         checkUpdate(false);
     }
@@ -243,11 +251,27 @@ public class MainActivity extends Activity {
         setContentView(root);
     }
 
+    private String greeting() {
+        int hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);
+        if (en()) {
+            if (hour < 12) return "Good morning, Krishna";
+            if (hour < 17) return "Good afternoon, Krishna";
+            return "Good evening, Krishna";
+        }
+        if (hour < 12) return "শুভ সকাল, কৃষ্ণ";
+        if (hour < 15) return "শুভ দুপুর, কৃষ্ণ";
+        if (hour < 18) return "শুভ বিকেল, কৃষ্ণ";
+        if (hour < 21) return "শুভ সন্ধ্যা, কৃষ্ণ";
+        return "শুভ রাত্রি, কৃষ্ণ";
+    }
+
     private View header() {
         Pal p = pal();
+        LinearLayout wrap = column();
         LinearLayout r = row();
-        r.setPadding(dp(18), dp(14), dp(16), dp(8));
-        TextView title = tv(t("পাঠকবন্ধু", "PathokBondhu"), 25, p.ink, true);
+        r.setPadding(dp(18), dp(14), dp(16), dp(2));
+        TextView title = tv(t("পাঠকবন্ধু", "PathokBondhu"), 27, p.ink, true);
+        title.setTypeface(Typeface.SERIF, Typeface.BOLD);
         r.addView(title, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT));
         ((LinearLayout.LayoutParams) title.getLayoutParams()).weight = 1;
         // বাংলা | EN pill
@@ -267,7 +291,11 @@ public class MainActivity extends Activity {
         pill.addView(bn);
         pill.addView(enV);
         r.addView(pill);
-        return r;
+        wrap.addView(r);
+        TextView greet = tv(greeting(), 14, p.mut, false);
+        greet.setPadding(dp(18), 0, dp(16), dp(8));
+        wrap.addView(greet);
+        return wrap;
     }
 
     private void setLang(boolean english) {
@@ -278,9 +306,12 @@ public class MainActivity extends Activity {
 
     private View bottomNav() {
         Pal p = pal();
+        FrameLayout outer = new FrameLayout(this);
+        outer.setBackgroundColor(p.bg);
+        outer.setPadding(dp(14), dp(4), dp(14), dp(12));
         LinearLayout nav = row();
-        nav.setBackgroundColor(p.bg);
-        nav.setPadding(dp(8), dp(6), dp(8), dp(10));
+        nav.setBackground(rounded(p.card, p.line, 999));
+        nav.setPadding(dp(8), dp(6), dp(8), dp(6));
         String[] labels = {t("হোম", "Home"), t("আমার বই", "My books"),
                 t("অনলাইন", "Online"), t("সেটিংস", "Settings")};
         String[] icons = {"⌂", "▦", "◎", "⚙"};
@@ -296,42 +327,199 @@ public class MainActivity extends Activity {
             label.setGravity(Gravity.CENTER);
             item.addView(icon);
             item.addView(label);
-            item.setPadding(0, dp(4), 0, dp(2));
+            item.setPadding(0, dp(5), 0, dp(5));
+            if (screen == target) item.setBackground(rounded(p.chip, 0, 999));
             item.setOnClickListener(v -> show(target));
             nav.addView(item, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT));
             ((LinearLayout.LayoutParams) item.getLayoutParams()).weight = 1;
         }
-        return nav;
+        outer.addView(nav, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return outer;
     }
 
     // ---------- home ----------
-    private View coverTile(Books.Book b, int wDp, int hDp, float sp) {
+    /** Real book cover; gradient title cover as placeholder/fallback. */
+    private View coverView(Books.Book b, int wDp, int hDp) {
         FrameLayout f = new FrameLayout(this);
-        f.setBackground(rounded(Books.coverColor(b.title), 0, 10));
-        TextView init = tv(Books.initialOf(b.title), sp, 0xFFFFFFFF, true);
-        init.setGravity(Gravity.CENTER);
-        init.setTypeface(Typeface.SERIF, Typeface.BOLD);
-        f.addView(init, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         f.setLayoutParams(lp(dp(wDp), dp(hDp)));
+        // placeholder: gradient + title + author (never a single letter)
+        LinearLayout ph = column();
+        ph.setGravity(Gravity.CENTER);
+        int[] pair = Books.coverGradient(b.title);
+        GradientDrawable grad = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM, pair);
+        grad.setCornerRadius(dp(10));
+        ph.setBackground(grad);
+        ph.setPadding(dp(8), dp(8), dp(8), dp(8));
+        TextView name = tv(b.title, wDp >= 90 ? 16 : 12, 0xFFFFF8EB, true);
+        name.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        name.setGravity(Gravity.CENTER);
+        name.setMaxLines(4);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        ph.addView(name);
+        if (!b.author.isEmpty() && wDp >= 70) {
+            TextView au = tv(b.author, 11, 0xFFF5E9D5, false);
+            au.setGravity(Gravity.CENTER);
+            au.setMaxLines(2);
+            au.setEllipsize(TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams ap = lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            ap.topMargin = dp(6);
+            ph.addView(au, ap);
+        }
+        f.addView(ph, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        ImageView img = new ImageView(this);
+        img.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        f.addView(img, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        // rounded corners for the photo too
+        f.setClipToOutline(true);
+        f.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override public void getOutline(View view, android.graphics.Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(10));
+            }
+        });
+        Covers.loadInto(this, b, img, ph);
         return f;
+    }
+
+    private EditText searchBox(String hint, String initial,
+                               final java.util.function.Consumer<String> onChange) {
+        Pal p = pal();
+        EditText input = new EditText(this);
+        input.setHint(hint);
+        input.setText(initial);
+        if (initial != null && !initial.isEmpty())
+            input.setSelection(initial.length());
+        input.setTextColor(p.ink);
+        input.setHintTextColor(p.mut);
+        input.setTextSize(16);
+        input.setSingleLine(true);
+        input.setBackground(rounded(p.card, p.line, 999));
+        input.setPadding(dp(20), dp(13), dp(20), dp(13));
+        input.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence c, int a, int b, int n) {}
+            public void onTextChanged(CharSequence c, int a, int b, int n) {}
+            public void afterTextChanged(Editable e) { onChange.accept(e.toString()); }
+        });
+        return input;
+    }
+
+    private View progressBar(Books.Book b) {
+        Pal p = pal();
+        FrameLayout bar = new FrameLayout(this);
+        bar.setBackground(rounded(p.line, 0, 999));
+        View fill = new View(this);
+        fill.setBackground(rounded(p.acc, 0, 999));
+        bar.addView(fill, new FrameLayout.LayoutParams(0, dp(6)));
+        final double prog = Math.max(0, Math.min(1, b.progress));
+        bar.post(() -> fill.setLayoutParams(new FrameLayout.LayoutParams(
+                Math.max(0, (int) (bar.getWidth() * prog)), dp(6))));
+        return bar;
+    }
+
+    private View bookGridItem(Books.Book b, int coverWDp) {
+        Pal p = pal();
+        LinearLayout item = column();
+        item.addView(coverView(b, coverWDp, (int) (coverWDp * 1.42f)));
+        TextView name = tv(b.title, 15, p.ink, true);
+        name.setMaxLines(2);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams np = lp(dp(coverWDp), ViewGroup.LayoutParams.WRAP_CONTENT);
+        np.topMargin = dp(8);
+        item.addView(name, np);
+        String sub = (b.author.isEmpty() ? "" : b.author + " · ")
+                + b.type.toUpperCase()
+                + (b.progress > 0 ? " · " + Math.round(b.progress * 100) + "%" : "");
+        TextView au = tv(sub, 12, p.mut, false);
+        au.setMaxLines(1);
+        au.setEllipsize(TextUtils.TruncateAt.END);
+        item.addView(au, lp(dp(coverWDp), ViewGroup.LayoutParams.WRAP_CONTENT));
+        item.setOnClickListener(v -> openBook(b));
+        return item;
+    }
+
+    /** 2-column cover grid into the given container. */
+    private void fillGrid(LinearLayout container, List<Books.Book> list) {
+        container.removeAllViews();
+        if (list.isEmpty()) {
+            container.addView(tv(t("কিছু পাওয়া যায়নি। অন্য নামে খুঁজো।",
+                    "Nothing found. Try another name."), 15, pal().mut, false));
+            return;
+        }
+        int screenDp = getResources().getDisplayMetrics().widthPixels
+                / Math.max(1, Math.round(getResources().getDisplayMetrics().density));
+        int coverW = Math.max(120, (screenDp - 32 - 16) / 2);
+        for (int i = 0; i < list.size(); i += 2) {
+            LinearLayout rowView = row();
+            rowView.setGravity(Gravity.TOP);
+            rowView.addView(bookGridItem(list.get(i), coverW));
+            View gap = new View(this);
+            rowView.addView(gap, lp(dp(16), 1));
+            if (i + 1 < list.size()) rowView.addView(bookGridItem(list.get(i + 1), coverW));
+            LinearLayout.LayoutParams rp = lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            rp.bottomMargin = dp(18);
+            container.addView(rowView, rp);
+        }
     }
 
     private void buildHome(LinearLayout content) {
         Pal p = pal();
-        // সম্প্রতি পড়া
-        LinearLayout recentCard = card();
-        recentCard.addView(sectionHead(t("সম্প্রতি পড়া", "Recent"),
-                v -> show(SCREEN_LIBRARY)));
+        // search
+        final LinearLayout gridBox = column();
+        content.addView(searchBox(t("বই খুঁজুন…", "Search books…"), homeQuery, q -> {
+            homeQuery = q;
+            fillGrid(gridBox, Books.filter(sortedBooks(), q));
+        }));
+        content.addView(spacer(16));
+
         List<Books.Book> recent = Books.recent(books, 10);
-        if (recent.isEmpty()) {
-            recentCard.addView(spacer(8));
-            recentCard.addView(tv(t("এখনো কোনো বই পড়া হয়নি। নিচ থেকে বই যোগ করো।",
-                    "No book read yet. Add a book below."), 15, p.mut, false));
-            recentCard.addView(spacer(12));
-            recentCard.addView(pillButton(t("+ বই যোগ করো", "+ Add a book"), true,
-                    v -> pickBook()));
-        } else {
+        // পড়া চালিয়ে যান (continue reading)
+        if (!recent.isEmpty()) {
+            Books.Book cur = recent.get(0);
+            LinearLayout cont = card();
+            cont.addView(sectionHead(t("পড়া চালিয়ে যান", "Continue reading"), null));
+            cont.addView(spacer(12));
+            LinearLayout r = row();
+            r.setGravity(Gravity.TOP);
+            r.addView(coverView(cur, 96, 136));
+            LinearLayout mid = column();
+            mid.setPadding(dp(16), dp(2), 0, 0);
+            TextView title = tv(cur.title, 20, p.ink, true);
+            title.setTypeface(Typeface.SERIF, Typeface.BOLD);
+            title.setMaxLines(2);
+            title.setEllipsize(TextUtils.TruncateAt.END);
+            mid.addView(title);
+            String sub = (cur.author.isEmpty() ? "" : cur.author + " · ")
+                    + cur.type.toUpperCase();
+            TextView au = tv(sub, 13, p.mut, false);
+            au.setMaxLines(1);
+            au.setEllipsize(TextUtils.TruncateAt.END);
+            mid.addView(au);
+            mid.addView(spacer(14));
+            mid.addView(progressBar(cur),
+                    lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(6)));
+            mid.addView(spacer(6));
+            mid.addView(tv(Math.round(Math.max(0, Math.min(1, cur.progress)) * 100)
+                    + t("% পড়া হয়েছে", "% read"), 13, p.mut, false));
+            mid.addView(spacer(12));
+            LinearLayout btnRow = row();
+            btnRow.addView(pillButton(t("পড়ুন", "Read"), true, v -> openBook(cur)));
+            mid.addView(btnRow);
+            r.addView(mid, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT));
+            ((LinearLayout.LayoutParams) mid.getLayoutParams()).weight = 1;
+            cont.addView(r);
+            content.addView(cont);
+        }
+
+        // সম্প্রতি পড়া — horizontal real-cover row (Moon+ style)
+        if (!recent.isEmpty()) {
+            LinearLayout recentCard = card();
+            recentCard.addView(sectionHead(t("সম্প্রতি পড়া", "Recent"),
+                    v -> show(SCREEN_LIBRARY)));
             recentCard.addView(spacer(12));
             HorizontalScrollView hs = new HorizontalScrollView(this);
             hs.setHorizontalScrollBarEnabled(false);
@@ -340,7 +528,7 @@ public class MainActivity extends Activity {
             for (Books.Book b : recent) {
                 LinearLayout item = column();
                 item.setPadding(0, 0, dp(14), 0);
-                item.addView(coverTile(b, 104, 146, 40));
+                item.addView(coverView(b, 104, 148));
                 TextView name = tv(b.title, 14, p.ink, true);
                 name.setMaxLines(2);
                 name.setEllipsize(TextUtils.TruncateAt.END);
@@ -359,22 +547,53 @@ public class MainActivity extends Activity {
             }
             hs.addView(strip);
             recentCard.addView(hs);
+            content.addView(recentCard);
         }
-        content.addView(recentCard);
+
+        // আমার বই — cover grid
+        LinearLayout gridHead = row();
+        TextView gh = tv(t("আমার বই", "My books"), 19, p.ink, true);
+        gridHead.addView(gh, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT));
+        ((LinearLayout.LayoutParams) gh.getLayoutParams()).weight = 1;
+        TextView all = tv(t("সব দেখুন ›", "See all ›"), 14, p.acc, true);
+        all.setOnClickListener(v -> show(SCREEN_LIBRARY));
+        gridHead.addView(all);
+        content.addView(gridHead);
+        content.addView(spacer(12));
+        if (books.isEmpty()) {
+            content.addView(tv(t("এখনো কোনো বই নেই। নিচ থেকে বই যোগ করো।",
+                    "No books yet. Add a book below."), 15, p.mut, false));
+            content.addView(spacer(14));
+        } else {
+            fillGrid(gridBox, Books.filter(sortedBooks(), homeQuery));
+            content.addView(gridBox);
+        }
+
+        // dashed add-book card
+        TextView add = tv(t("+  নতুন বই যোগ করুন", "+  Add a new book"), 17, p.acc, true);
+        add.setGravity(Gravity.CENTER);
+        add.setPadding(dp(16), dp(20), dp(16), dp(20));
+        GradientDrawable dash = new GradientDrawable();
+        dash.setColor(p.card);
+        dash.setCornerRadius(dp(20));
+        dash.setStroke(Math.max(1, dp(2)), p.line, dp(8), dp(6));
+        add.setBackground(dash);
+        add.setOnClickListener(v -> pickBook());
+        LinearLayout.LayoutParams addP = lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        addP.bottomMargin = dp(14);
+        content.addView(add, addP);
 
         // পছন্দের বই
-        LinearLayout favCard = card();
-        favCard.addView(sectionHead(t("পছন্দের বই", "Favorites"),
-                v -> show(SCREEN_LIBRARY)));
         List<Books.Book> favs = Books.favorites(books);
-        favCard.addView(spacer(8));
-        if (favs.isEmpty()) {
-            favCard.addView(tv(t("♥ পছন্দ করা বই এখানে থাকবে।",
-                    "♥ Favorite books will stay here."), 15, p.mut, false));
-        } else {
+        if (!favs.isEmpty()) {
+            LinearLayout favCard = card();
+            favCard.addView(sectionHead(t("পছন্দের বই", "Favorites"),
+                    v -> show(SCREEN_LIBRARY)));
+            favCard.addView(spacer(8));
             for (Books.Book b : favs) favCard.addView(bookRow(b, false));
+            content.addView(favCard);
         }
-        content.addView(favCard);
 
         // আমার ফাইল
         LinearLayout filesCard = card();
@@ -405,6 +624,13 @@ public class MainActivity extends Activity {
                 v -> { onlineSource = "gutenberg"; show(SCREEN_ONLINE); }));
         netCard.addView(netCircles);
         content.addView(netCard);
+    }
+
+    private List<Books.Book> sortedBooks() {
+        List<Books.Book> sorted = new ArrayList<>(books);
+        java.util.Collections.sort(sorted, (a, b) ->
+                Long.compare(Math.max(b.lastOpened, b.added), Math.max(a.lastOpened, a.added)));
+        return sorted;
     }
 
     private View sourceCircle(String letter, String name, String sub, int color,
@@ -439,7 +665,7 @@ public class MainActivity extends Activity {
         Pal p = pal();
         LinearLayout r = row();
         r.setPadding(0, dp(10), 0, dp(10));
-        r.addView(coverTile(b, 52, 74, 24));
+        r.addView(coverView(b, 52, 74));
         LinearLayout mid = column();
         mid.setPadding(dp(14), 0, dp(8), 0);
         TextView title = tv(b.title, 17, p.ink, true);
@@ -479,7 +705,7 @@ public class MainActivity extends Activity {
                 show(screen);
             });
             r.addView(heart);
-            TextView del = tv("🗑", 19, p.mut, false);
+            TextView del = tv("✕", 19, p.mut, true);
             del.setPadding(dp(8), dp(8), dp(2), dp(8));
             del.setOnClickListener(v -> confirmDelete(b));
             r.addView(del);
@@ -496,6 +722,7 @@ public class MainActivity extends Activity {
                 .setNegativeButton(t("না", "No"), null)
                 .setPositiveButton(t("হ্যাঁ, মোছো", "Yes, delete"), (d, w) -> {
                     new File(Books.booksDir(this), b.file).delete();
+                    Covers.deleteCover(this, b);
                     books.remove(b);
                     Books.save(this, books);
                     show(screen);
@@ -505,6 +732,12 @@ public class MainActivity extends Activity {
 
     private void buildLibrary(LinearLayout content) {
         Pal p = pal();
+        final LinearLayout listBox = column();
+        content.addView(searchBox(t("বই খুঁজুন…", "Search books…"), libQuery, q -> {
+            libQuery = q;
+            fillLibraryList(listBox);
+        }));
+        content.addView(spacer(12));
         content.addView(pillButton(t("+ বই যোগ করো (সব ফরম্যাট)",
                 "+ Add a book (all formats)"), true, v -> pickBook()));
         content.addView(spacer(8));
@@ -514,7 +747,8 @@ public class MainActivity extends Activity {
         if (books.isEmpty()) {
             LinearLayout empty = card();
             empty.setGravity(Gravity.CENTER);
-            TextView icon = tv("📚", 44, p.ink, false);
+            TextView icon = tv("বই", 34, p.acc, true);
+            icon.setTypeface(Typeface.SERIF, Typeface.BOLD);
             icon.setGravity(Gravity.CENTER);
             empty.addView(icon);
             empty.addView(spacer(10));
@@ -526,13 +760,22 @@ public class MainActivity extends Activity {
             content.addView(empty);
             return;
         }
+        content.addView(listBox);
+        fillLibraryList(listBox);
+    }
+
+    private void fillLibraryList(LinearLayout listBox) {
+        listBox.removeAllViews();
+        List<Books.Book> shown = Books.filter(sortedBooks(), libQuery);
         LinearLayout list = card();
-        list.addView(sectionHead(t("আমার বই", "My books") + " (" + books.size() + ")", null));
-        List<Books.Book> sorted = new ArrayList<>(books);
-        java.util.Collections.sort(sorted, (a, b) ->
-                Long.compare(Math.max(b.lastOpened, b.added), Math.max(a.lastOpened, a.added)));
-        for (Books.Book b : sorted) list.addView(bookRow(b, true));
-        content.addView(list);
+        list.addView(sectionHead(t("আমার বই", "My books") + " (" + shown.size() + ")", null));
+        if (shown.isEmpty()) {
+            list.addView(spacer(8));
+            list.addView(tv(t("কিছু পাওয়া যায়নি। অন্য নামে খুঁজো।",
+                    "Nothing found. Try another name."), 15, pal().mut, false));
+        }
+        for (Books.Book b : shown) list.addView(bookRow(b, true));
+        listBox.addView(list);
     }
 
     // ---------- add book ----------
@@ -569,6 +812,7 @@ public class MainActivity extends Activity {
                     dismissProgress();
                     books.add(0, b);
                     Books.save(this, books);
+                    Covers.ensureAll(this, java.util.Collections.singletonList(b), null);
                     toast(t("বই যোগ হয়েছে: ", "Book added: ") + b.title);
                     show(SCREEN_LIBRARY);
                 });
@@ -651,6 +895,7 @@ public class MainActivity extends Activity {
             }
             books.add(0, b);
             Books.save(this, books);
+            Covers.ensureAll(this, java.util.Collections.singletonList(b), null);
             toast(t("বইটি লাইব্রেরিতে সেভ হয়েছে, অফলাইনেও পড়া যাবে।",
                     "Saved to your library — readable offline too."));
             openBook(b);
@@ -677,6 +922,7 @@ public class MainActivity extends Activity {
             if (b.author.isEmpty()) b.author = meta.author;
             books.add(0, b);
             Books.save(this, books);
+            Covers.ensureAll(this, java.util.Collections.singletonList(b), null);
             toast(t("বইটি লাইব্রেরিতে সেভ হয়েছে, অফলাইনেও পড়া যাবে।",
                     "Saved to your library — readable offline too."));
             openBook(b);
@@ -761,7 +1007,7 @@ public class MainActivity extends Activity {
         if (onlineResults.isEmpty()) {
             LinearLayout hint = card();
             hint.setGravity(Gravity.CENTER);
-            TextView icon = tv("🌐", 40, p.ink, false);
+            TextView icon = tv("◎", 40, p.acc, false);
             icon.setGravity(Gravity.CENTER);
             hint.addView(icon);
             hint.addView(spacer(8));
@@ -779,7 +1025,7 @@ public class MainActivity extends Activity {
                 r.setPadding(0, dp(10), 0, dp(10));
                 Books.Book fake = new Books.Book();
                 fake.title = item.title;
-                r.addView(coverTile(fake, 52, 74, 24));
+                r.addView(coverView(fake, 52, 74));
                 LinearLayout mid = column();
                 mid.setPadding(dp(14), 0, dp(8), 0);
                 TextView title = tv(item.title, 17, p.ink, true);
@@ -1007,7 +1253,7 @@ public class MainActivity extends Activity {
             bigger.setOnClickListener(v -> changeFont(2));
             r.addView(bigger);
         }
-        TextView bm = tv("🔖", 20, p.ink, false);
+        TextView bm = tv("⚑", 22, p.acc, false);
         bm.setPadding(dp(8), dp(8), dp(6), dp(8));
         bm.setOnClickListener(v -> addBookmark());
         r.addView(bm);
@@ -1017,7 +1263,7 @@ public class MainActivity extends Activity {
     private void changeFont(float delta) {
         float next = Math.max(14f, Math.min(30f, fontSp() + delta));
         prefs.edit().putFloat("font_sp", next).apply();
-        if (readerTextView != null) readerTextView.setTextSize(next);
+        for (TextView v : readerTextViews) v.setTextSize(next);
     }
 
     static boolean isTextType(String type) {
@@ -1029,7 +1275,9 @@ public class MainActivity extends Activity {
     private View readerBody() {
         Pal p = pal();
         readerScroll = null;
+        readerContent = null;
         readerTextView = null;
+        readerTextViews.clear();
         pdfImage = null;
         if (readerBook == null) return new View(this);
         if ("pdf".equals(readerBook.type) || "cbz".equals(readerBook.type)) {
@@ -1044,15 +1292,10 @@ public class MainActivity extends Activity {
         }
         readerScroll = new ScrollView(this);
         readerScroll.setFillViewport(true);
-        readerTextView = new TextView(this);
-        readerTextView.setText(t("বই খুলছে…", "Opening book…"));
-        readerTextView.setTextSize(fontSp());
-        readerTextView.setTextColor(p.ink);
-        readerTextView.setTypeface(Typeface.SERIF);
-        readerTextView.setLineSpacing(0, 1.55f);
-        readerTextView.setPadding(dp(22), dp(14), dp(22), dp(40));
-        readerTextView.setTextIsSelectable(true);
-        readerScroll.addView(readerTextView);
+        readerTextViews.clear();
+        readerTextView = readerTextBlock(t("বই খুলছে…", "Opening book…"));
+        readerContent = readerTextView;
+        readerScroll.addView(readerContent);
         readerScroll.setOnScrollChangeListener((v, x, y, ox, oy) -> updateReaderProgressLabel());
         loadTextBook();
         return readerScroll;
@@ -1079,11 +1322,71 @@ public class MainActivity extends Activity {
         return r;
     }
 
+    private TextView readerTextBlock(String text) {
+        TextView v = new TextView(this);
+        v.setText(text);
+        v.setTextSize(fontSp());
+        v.setTextColor(pal().ink);
+        v.setTypeface(Typeface.SERIF);
+        v.setLineSpacing(0, 1.55f);
+        v.setPadding(dp(22), dp(10), dp(22), dp(10));
+        v.setTextIsSelectable(true);
+        readerTextViews.add(v);
+        return v;
+    }
+
+    private int readerContentHeight() {
+        return readerContent == null ? 0 : readerContent.getHeight();
+    }
+
     private void loadTextBook() {
         final Books.Book b = readerBook;
         final File file = new File(Books.booksDir(this), b.file);
         new Thread(() -> {
             try {
+                if ("epub".equals(b.type)) {
+                    final List<Extract.Block> blocks = Extract.epubBlocks(file);
+                    boolean hasImage = false;
+                    for (Extract.Block bl : blocks) if (bl.image != null) hasImage = true;
+                    if (hasImage) {
+                        ui.post(() -> {
+                            if (readerBook != b || readerScroll == null) return;
+                            LinearLayout col = column();
+                            col.setPadding(0, dp(6), 0, dp(34));
+                            readerTextViews.clear();
+                            int imgW = getResources().getDisplayMetrics().widthPixels - dp(44);
+                            for (Extract.Block bl : blocks) {
+                                if (bl.text != null) {
+                                    col.addView(readerTextBlock(bl.text));
+                                } else if (bl.image != null) {
+                                    Bitmap bmp = Covers.decodeDownscaled(bl.image, 1080);
+                                    if (bmp == null) continue;
+                                    ImageView iv = new ImageView(this);
+                                    iv.setImageBitmap(bmp);
+                                    iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                                    int ih = Math.max(1, (int) ((long) imgW * bmp.getHeight()
+                                            / Math.max(1, bmp.getWidth())));
+                                    ih = Math.min(ih, dp(560));
+                                    LinearLayout.LayoutParams ip = lp(imgW, ih);
+                                    ip.leftMargin = dp(22);
+                                    ip.topMargin = dp(10);
+                                    ip.bottomMargin = dp(10);
+                                    col.addView(iv, ip);
+                                }
+                            }
+                            readerContent = col;
+                            readerTextView = readerTextViews.isEmpty() ? null
+                                    : readerTextViews.get(0);
+                            readerScroll.removeAllViews();
+                            readerScroll.addView(col);
+                            readerScroll.post(() -> {
+                                readerScroll.scrollTo(0, b.scrollY);
+                                updateReaderProgressLabel();
+                            });
+                        });
+                        return;
+                    }
+                }
                 final String text = Extract.bookText(file, b.type);
                 ui.post(() -> {
                     if (readerBook != b || readerTextView == null) return;
@@ -1110,8 +1413,8 @@ public class MainActivity extends Activity {
     }
 
     private void updateReaderProgressLabel() {
-        if (readerProgressView == null || readerScroll == null || readerTextView == null) return;
-        int max = Math.max(1, readerTextView.getHeight() - readerScroll.getHeight());
+        if (readerProgressView == null || readerScroll == null || readerContent == null) return;
+        int max = Math.max(1, readerContentHeight() - readerScroll.getHeight());
         int pct = (int) Math.round(100.0 * Math.min(1.0,
                 (double) readerScroll.getScrollY() / max));
         readerProgressView.setText(t("পড়া হয়েছে ", "Read ") + pct + "%");
@@ -1119,10 +1422,10 @@ public class MainActivity extends Activity {
 
     private void saveReaderProgress() {
         if (readerBook == null || screen != SCREEN_READER) return;
-        if (isTextType(readerBook.type) && readerScroll != null && readerTextView != null
-                && readerTextView.getHeight() > 0) {
+        if (isTextType(readerBook.type) && readerScroll != null && readerContent != null
+                && readerContentHeight() > 0) {
             readerBook.scrollY = readerScroll.getScrollY();
-            int max = Math.max(1, readerTextView.getHeight() - readerScroll.getHeight());
+            int max = Math.max(1, readerContentHeight() - readerScroll.getHeight());
             readerBook.progress = Math.max(0, Math.min(1,
                     (double) readerScroll.getScrollY() / max));
         } else if (("pdf".equals(readerBook.type) || "cbz".equals(readerBook.type))
@@ -1228,8 +1531,8 @@ public class MainActivity extends Activity {
             label = t("পাতা ", "Page ") + (pos + 1);
         } else {
             pos = readerScroll == null ? 0 : readerScroll.getScrollY();
-            int max = readerTextView == null ? 1
-                    : Math.max(1, readerTextView.getHeight() - readerScroll.getHeight());
+            int max = readerContent == null ? 1
+                    : Math.max(1, readerContentHeight() - readerScroll.getHeight());
             label = Math.round(100.0 * Math.min(1.0, (double) pos / max)) + "%";
         }
         readerBook.bookmarks.add(new int[]{pos});
@@ -1241,8 +1544,8 @@ public class MainActivity extends Activity {
     private void showBookmarks() {
         if (readerBook == null) return;
         if (readerBook.bookmarks.isEmpty()) {
-            toast(t("এখনো বুকমার্ক নেই। উপরের 🔖 চাপ দিয়ে রাখো।",
-                    "No bookmarks yet. Tap 🔖 above to add one."));
+            toast(t("এখনো বুকমার্ক নেই। উপরের ⚑ চাপ দিয়ে রাখো।",
+                    "No bookmarks yet. Tap ⚑ above to add one."));
             return;
         }
         String[] labels = readerBook.bookmarkLabels.toArray(new String[0]);

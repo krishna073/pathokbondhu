@@ -149,6 +149,30 @@ public final class Books {
         return palette[h % palette.length];
     }
 
+    /** Gradient pair for a generated cover (stable per book). */
+    public static int[] coverGradient(String title) {
+        int[][] pairs = {
+                {0xFF1D7A4C, 0xFF0B3D27}, {0xFFC2410C, 0xFF6E1F04},
+                {0xFF2563EB, 0xFF122A6E}, {0xFF7C3AED, 0xFF3B1470},
+                {0xFF0F766E, 0xFF063F3A}, {0xFFD97706, 0xFF7A3E02},
+                {0xFFDB2777, 0xFF6D0F3C}, {0xFF475569, 0xFF1E293B}};
+        int h = title == null ? 0 : Math.abs(title.hashCode());
+        return pairs[h % pairs.length];
+    }
+
+    /** Search filter by title/author (case-insensitive, Bengali-safe). */
+    public static List<Book> filter(List<Book> books, String query) {
+        if (query == null || query.trim().isEmpty()) return new ArrayList<>(books);
+        String q = query.trim().toLowerCase(java.util.Locale.ROOT);
+        List<Book> out = new ArrayList<>();
+        for (Book b : books) {
+            if (b.title.toLowerCase(java.util.Locale.ROOT).contains(q)
+                    || b.author.toLowerCase(java.util.Locale.ROOT).contains(q))
+                out.add(b);
+        }
+        return out;
+    }
+
     public static String initialOf(String title) {
         if (title == null) return "ব";
         String t = title.trim();

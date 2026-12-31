@@ -73,6 +73,27 @@ public class TestMain {
                 "/releases/download/v1.1/PathokBondhu-1.1.apk"), UpdateCheck.assetUrlFor("1.1"));
         check("update isNewer", UpdateCheck.isNewer("1.10","1.9") && !UpdateCheck.isNewer("1.0","1.0"), "");
 
+        // v1.1 real covers
+        for (String type : new String[]{"epub","cbz","fb2","docx","mobi"}) {
+            byte[] cover = Extract.coverBytes(new File(dir, "sample." + type), type);
+            check(type + " cover bytes", cover != null && cover.length > 1000
+                    && Extract.looksLikeImage(cover),
+                    cover == null ? "null" : "len=" + cover.length);
+        }
+        check("txt cover null (generated fallback)",
+                Extract.coverBytes(new File(dir,"sample.txt"), "txt") == null, "");
+        check("corrupt cover null not crash",
+                Extract.coverBytes(new File(dir,"sample.txt"), "epub") == null, "");
+        java.util.List<Extract.Block> blocks =
+                Extract.epubBlocks(new File(dir, "sample.epub"));
+        int imgBlocks = 0; boolean blockText = false;
+        for (Extract.Block b : blocks) {
+            if (b.image != null && Extract.looksLikeImage(b.image)) imgBlocks++;
+            if (b.text != null && b.text.contains(bn)) blockText = true;
+        }
+        check("epub inline image block", imgBlocks == 1, "images=" + imgBlocks);
+        check("epub blocks text", blockText, "");
+
         System.out.println("RESULT pass=" + pass + " fail=" + fail);
         if (fail > 0) System.exit(1);
     }

@@ -24,7 +24,7 @@ import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34, qualifiers = "w412dp-h915dp-xxhdpi",
-        manifest = "/home/hatch/workspace/book-app/.build/build1/AndroidManifest.xml",
+        manifest = "/home/hatch/workspace/book-app/.build/build2/AndroidManifest.xml",
         resourceDir = "/home/hatch/workspace/book-app/app/src/main/res")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class RenderTest {
@@ -62,6 +62,15 @@ public class RenderTest {
                 "sample.pdf", 0, false, 0));
         Books.save(ctx, list);
         return list;
+    }
+
+    static int countImages(View v) {
+        int n = v instanceof android.widget.ImageView ? 1 : 0;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) n += countImages(g.getChildAt(i));
+        }
+        return n;
     }
 
     static TextView findText(View v, String needle) {
@@ -130,7 +139,7 @@ public class RenderTest {
                 a.show(MainActivity.SCREEN_SETTINGS);
                 ShadowLooper.idleMainLooper();
                 assertNotNull(findText(a.getWindow().getDecorView(), "Developed by Krishna Dhar"));
-                assertNotNull(findText(a.getWindow().getDecorView(), "1.0"));
+                assertNotNull(findText(a.getWindow().getDecorView(), "1.1"));
                 break;
             case "reader":
                 a.openBook(seeded.get(0));
@@ -142,6 +151,8 @@ public class RenderTest {
                 }
                 assertNotNull("reader text missing",
                         findText(a.getWindow().getDecorView(), "পাঠকবন্ধুতে"));
+                assertTrue("epub inline image missing",
+                        countImages(a.getWindow().getDecorView()) >= 1);
                 break;
             case "cbz":
                 a.openBook(seeded.get(2));
@@ -154,9 +165,41 @@ public class RenderTest {
                         findText(a.getWindow().getDecorView(), "/ 3"));
                 break;
             default: // home
+                assertNotNull(findText(decor, en ? "Continue reading" : "পড়া চালিয়ে যান"));
                 assertNotNull(findText(decor, en ? "Recent" : "সম্প্রতি পড়া"));
+                assertNotNull(findText(decor, en ? "My books" : "আমার বই"));
                 assertNotNull(findText(decor, en ? "Online library" : "অনলাইন লাইব্রেরি"));
                 assertNotNull(findText(decor, "গল্পগুচ্ছ"));
+        }
+        // wait for background cover generation, then re-show so covers load
+        for (int i = 0; i < 60; i++) {
+            Thread.sleep(100);
+            ShadowLooper.idleMainLooper();
+            boolean all = true;
+            for (Books.Book b : seeded) {
+                File cf = Covers.coverFile(ctx, b);
+                if (!cf.exists() || cf.length() == 0) all = false;
+            }
+            if (all) break;
+        }
+        for (Books.Book b : seeded) {
+            File cf = Covers.coverFile(ctx, b);
+            assertTrue("cover missing for " + b.title, cf.exists() && cf.length() > 500);
+            android.graphics.Bitmap bmp =
+                    android.graphics.BitmapFactory.decodeFile(cf.getAbsolutePath());
+            assertNotNull("cover not decodable " + b.title, bmp);
+            assertTrue("cover too small " + b.title, bmp.getWidth() >= 100);
+            System.out.println("COVER " + b.title + " " + bmp.getWidth() + "x"
+                    + bmp.getHeight() + " " + cf.length() + "B");
+        }
+        if (!screenName.equals("reader") && !screenName.equals("cbz")) {
+            int scr = screenName.equals("library") ? MainActivity.SCREEN_LIBRARY
+                    : screenName.equals("online") ? MainActivity.SCREEN_ONLINE
+                    : screenName.equals("settings") ? MainActivity.SCREEN_SETTINGS
+                    : MainActivity.SCREEN_HOME;
+            a.show(scr);
+            Thread.sleep(600);
+            ShadowLooper.idleMainLooper();
         }
         render(a, System.getProperty("render.out",
                 "/home/hatch/workspace/book-app/test-render-home-bn.png"));
@@ -213,5 +256,65 @@ public class RenderTest {
         assertTrue(gut.get(0).ref.startsWith("http"));
         assertTrue(gut.get(0).author.contains("Austen"));
         System.out.println("PERSIST+PARSE OK wiki=" + wiki.size() + " gut=" + gut.size());
+    }
+
+    @Test public void v10LibraryMigrationAndSearch() throws Exception {
+        Context ctx = RuntimeEnvironment.getApplication();
+        // v1.0-style library.json written by hand (exact v1.0 schema)
+        Books.Book epub = seedBook(ctx, "m1", "গল্পগুচ্ছ", "রবীন্দ্রনাথ ঠাকুর", "epub",
+                "sample.epub", 0.42, true, System.currentTimeMillis());
+        Books.Book txt = seedBook(ctx, "m2", "দেবদাস", "শরৎচন্দ্র চট্টোপাধ্যায়", "txt",
+                "sample.txt", 0.1, false, System.currentTimeMillis() - 5000);
+        String v10Json = "[{\"id\":\"m1\",\"title\":\"গল্পগুচ্ছ\","
+                + "\"author\":\"রবীন্দ্রনাথ ঠাকুর\",\"type\":\"epub\",\"file\":\"m1.epub\","
+                + "\"progress\":0.42,\"scrollY\":777,\"page\":0,\"pageCount\":0,"
+                + "\"lastOpened\":" + epub.lastOpened + ",\"added\":" + epub.added + ","
+                + "\"fav\":true,\"source\":\"\","
+                + "\"bookmarks\":[{\"pos\":777,\"label\":\"42%\"}]},"
+                + "{\"id\":\"m2\",\"title\":\"দেবদাস\","
+                + "\"author\":\"শরৎচন্দ্র চট্টোপাধ্যায়\",\"type\":\"txt\",\"file\":\"m2.txt\","
+                + "\"progress\":0.1,\"scrollY\":10,\"page\":0,\"pageCount\":0,"
+                + "\"lastOpened\":" + txt.lastOpened + ",\"added\":" + txt.added + ","
+                + "\"fav\":false,\"source\":\"\",\"bookmarks\":[]}]";
+        try (FileOutputStream fos = new FileOutputStream(
+                new File(ctx.getFilesDir(), "library.json"))) {
+            fos.write(v10Json.getBytes("UTF-8"));
+        }
+        // no covers yet (as after updating from v1.0)
+        Covers.deleteCover(ctx, epub);
+        Covers.deleteCover(ctx, txt);
+        ctx.getSharedPreferences("pathokbondhu", Context.MODE_PRIVATE).edit()
+                .putBoolean("lang_en", false).putInt("theme", 0).commit();
+        MainActivity a = Robolectric.buildActivity(MainActivity.class)
+                .create().start().resume().visible().get();
+        // covers generated on first open, without re-adding
+        for (int i = 0; i < 60; i++) {
+            Thread.sleep(100);
+            ShadowLooper.idleMainLooper();
+            if (Covers.coverFile(ctx, epub).exists()
+                    && Covers.coverFile(ctx, txt).exists()) break;
+        }
+        assertTrue("epub cover generated after update",
+                Covers.coverFile(ctx, epub).length() > 500);
+        assertTrue("txt fallback cover generated",
+                Covers.coverFile(ctx, txt).length() > 500);
+        android.graphics.Bitmap fb = android.graphics.BitmapFactory.decodeFile(
+                Covers.coverFile(ctx, txt).getAbsolutePath());
+        assertNotNull(fb);
+        assertEquals(480, fb.getWidth());
+        // library data preserved
+        List<Books.Book> loaded = Books.load(ctx);
+        assertEquals(2, loaded.size());
+        Books.Book m1 = Books.find(loaded, "m1");
+        assertEquals(0.42, m1.progress, 0.001);
+        assertEquals(777, m1.scrollY);
+        assertTrue(m1.fav);
+        assertEquals(1, m1.bookmarks.size());
+        // search filter by title and author
+        assertEquals(1, Books.filter(loaded, "গল্প").size());
+        assertEquals(1, Books.filter(loaded, "শরৎচন্দ্র").size());
+        assertEquals(0, Books.filter(loaded, "নেই").size());
+        assertEquals(2, Books.filter(loaded, "").size());
+        System.out.println("MIGRATION+SEARCH OK");
     }
 }

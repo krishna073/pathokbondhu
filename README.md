@@ -12,6 +12,14 @@ books, and free books online, in one place.
 
 - **আমার বই / My books** — ফোন থেকে বই যোগ করো, অ্যাপের ভেতরে সেভ থাকে।
   Add books from your phone; they are copied into the app and stay there.
+- **বইয়ের আসল কভার / Real covers** (v1.1) — PDF-এর প্রথম পাতা আর
+  EPUB/CBZ/FB2/MOBI/DOCX-এর ভেতরের কভার ছবি লাইব্রেরিতে দেখায়; কভার না
+  থাকলে নাম-লেখকসহ রঙিন কভার বানিয়ে দেয়। EPUB-এর ভেতরের ছবিও পড়ার
+  পাতায় দেখায়। The library shows each book's own cover (PDF first page,
+  embedded EPUB/CBZ/FB2/MOBI/DOCX cover), with a generated title cover as
+  fallback; EPUB inline images show while reading.
+- **খোঁজা / Search** (v1.1) — নাম বা লেখক দিয়ে লাইব্রেরিতে বই খোঁজা।
+  Search the library by title or author.
 - **সব ধরনের ফরম্যাট / All common formats** — PDF, EPUB, TXT, FB2, HTML,
   DOCX, RTF, MOBI, CBZ (কমিক)। AZW3/KF8, CBR, DJVU এখনো চলবে না — অ্যাপ
   সহজ ভাষায় জানিয়ে দেবে। (AZW3/KF8, CBR and DJVU are not supported yet;
@@ -34,7 +42,6 @@ books, and free books online, in one place.
 
 ## সীমাবদ্ধতা / Limitations
 
-- EPUB-এর ছবি দেখায় না, শুধু লেখা। EPUB shows text only, no images.
 - PDF/CBZ-তে জুম নেই, পাতা ধরে ধরে পড়া। No pinch zoom in PDF/CBZ yet.
 - Google Drive / Dropbox পরে আসবে। Coming later.
 
