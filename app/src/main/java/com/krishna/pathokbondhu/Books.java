@@ -25,6 +25,7 @@ public final class Books {
         public double progress = 0;       // 0..1
         public int scrollY = 0;           // text reader position
         public int page = 0;              // pdf page (0-based)
+        public float pageOffset = 0;      // v1.14 scroll mode: 0..1 into page
         public int pageCount = 0;
         public long lastOpened = 0;
         public long added = 0;
@@ -42,6 +43,7 @@ public final class Books {
             o.put("id", id); o.put("title", title); o.put("author", author);
             o.put("type", type); o.put("file", file); o.put("progress", progress);
             o.put("scrollY", scrollY); o.put("page", page); o.put("pageCount", pageCount);
+            o.put("pageOffset", pageOffset);
             o.put("lastOpened", lastOpened); o.put("added", added); o.put("fav", fav);
             o.put("source", source); o.put("ref", ref); o.put("originPath", originPath);
             o.put("originName", originName); o.put("originSize", originSize);
@@ -62,6 +64,8 @@ public final class Books {
             b.author = o.optString("author"); b.type = o.optString("type", "txt");
             b.file = o.optString("file"); b.progress = o.optDouble("progress", 0);
             b.scrollY = o.optInt("scrollY", 0); b.page = o.optInt("page", 0);
+            b.pageOffset = (float) Math.max(0, Math.min(1,
+                    o.optDouble("pageOffset", 0)));
             b.pageCount = o.optInt("pageCount", 0);
             b.lastOpened = o.optLong("lastOpened", 0); b.added = o.optLong("added", 0);
             b.fav = o.optBoolean("fav", false); b.source = o.optString("source", "");

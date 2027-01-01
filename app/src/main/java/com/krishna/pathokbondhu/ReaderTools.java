@@ -2,8 +2,9 @@ package com.krishna.pathokbondhu;
 
 /**
  * Pure logic for reader tools: brightness slider mapping (v1.4),
- * auto-scroll speed (v1.4) and PDF/CBZ auto page-turn interval
- * (v1.12). No Android imports, so the JVM harness can test it.
+ * auto-scroll speed (v1.4), PDF/CBZ auto page-turn interval
+ * (v1.12) and PDF/CBZ scroll-mode page geometry (v1.14).
+ * No Android imports, so the JVM harness can test it.
  */
 public final class ReaderTools {
     private ReaderTools() {}
@@ -70,5 +71,81 @@ public final class ReaderTools {
     /** True while there is a next page to turn to (never wraps). */
     public static boolean hasNextPage(int page, int pageCount) {
         return pageCount > 1 && page >= 0 && page < pageCount - 1;
+    }
+
+    // ---- scroll mode geometry (v1.14, PDF/CBZ) ----
+    /** Height a page of pageW x pageH takes at the given view width. */
+    public static int pageHeightForWidth(int pageW, int pageH, int viewW) {
+        if (pageW <= 0 || pageH <= 0 || viewW <= 0) return Math.max(1, viewW);
+        long h = (long) viewW * pageH / pageW;
+        return (int) Math.max(1, Math.min(Integer.MAX_VALUE / 4, h));
+    }
+
+    /**
+     * Page with the largest visible area in the viewport — the
+     * "current page" while scrolling. Ties go to the earlier page.
+     * tops/heights are content coordinates, one entry per page.
+     */
+    public static int mostlyVisiblePage(int scrollY, int viewportH,
+                                        int[] tops, int[] heights) {
+        if (tops == null || tops.length == 0) return 0;
+        int viewBottom = scrollY + Math.max(1, viewportH);
+        int best = 0, bestOverlap = -1;
+        for (int i = 0; i < tops.length; i++) {
+            int overlap = Math.min(viewBottom, tops[i] + heights[i])
+                    - Math.max(scrollY, tops[i]);
+            if (overlap > bestOverlap) {
+                bestOverlap = overlap;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Page under a content Y (for the 2-second hold copy). A Y in the
+     * gap between pages belongs to the page above it; Y above the
+     * first page is page 0, below the last is the last page.
+     */
+    public static int pageAtY(int y, int[] tops, int[] heights) {
+        if (tops == null || tops.length == 0) return 0;
+        int page = 0;
+        for (int i = 0; i < tops.length; i++) {
+            if (y >= tops[i]) page = i;
+            else break;
+        }
+        return page;
+    }
+
+    /**
+     * First/last page index to keep rendered: every page touching
+     * the viewport, widened by radius pages on each side (clamped).
+     * Everything outside this range gets its bitmap recycled, so a
+     * 188-page book only ever holds a few page bitmaps.
+     */
+    public static int[] renderRange(int scrollY, int viewportH,
+                                    int[] tops, int[] heights, int radius) {
+        if (tops == null || tops.length == 0) return new int[]{0, -1};
+        int viewBottom = scrollY + Math.max(1, viewportH);
+        int first = tops.length - 1, last = 0;
+        for (int i = 0; i < tops.length; i++) {
+            if (tops[i] + heights[i] > scrollY && tops[i] < viewBottom) {
+                if (i < first) first = i;
+                if (i > last) last = i;
+            }
+        }
+        if (first > last) { // viewport entirely in a gap / past the end
+            first = last = mostlyVisiblePage(scrollY, viewportH, tops, heights);
+        }
+        int r = Math.max(0, radius);
+        return new int[]{Math.max(0, first - r),
+                Math.min(tops.length - 1, last + r)};
+    }
+
+    /** How far into a page the scroll position sits, 0..1. */
+    public static float offsetFraction(int scrollY, int top, int height) {
+        if (height <= 0) return 0f;
+        float f = (scrollY - top) / (float) height;
+        return Math.max(0f, Math.min(1f, f));
     }
 }

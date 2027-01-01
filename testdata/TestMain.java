@@ -284,6 +284,51 @@ public class TestMain {
                         && !ReaderTools.hasNextPage(0, 0)
                         && !ReaderTools.hasNextPage(-1, 10), "");
 
+        // v1.14 scroll-mode geometry: 188 pages, 1000px tall, 12px gap
+        int[] tops = new int[188];
+        int[] heights = new int[188];
+        for (int i = 0; i < 188; i++) {
+            heights[i] = 1000;
+            tops[i] = 12 + i * 1012;
+        }
+        check("scroll page height aspect",
+                ReaderTools.pageHeightForWidth(595, 842, 1080) == 1528
+                        && ReaderTools.pageHeightForWidth(0, 0, 1080) == 1080,
+                "" + ReaderTools.pageHeightForWidth(595, 842, 1080));
+        check("scroll mostly visible page",
+                ReaderTools.mostlyVisiblePage(tops[10], 900, tops, heights) == 10
+                        && ReaderTools.mostlyVisiblePage(
+                                tops[10] + 700, 900, tops, heights) == 11
+                        && ReaderTools.mostlyVisiblePage(
+                                tops[187], 900, tops, heights) == 187, "");
+        check("scroll page at y gap/bounds",
+                ReaderTools.pageAtY(0, tops, heights) == 0
+                        && ReaderTools.pageAtY(tops[5] + 1005, tops, heights) == 5
+                        && ReaderTools.pageAtY(tops[6] + 5, tops, heights) == 6
+                        && ReaderTools.pageAtY(999999, tops, heights) == 187, "");
+        int[] range = ReaderTools.renderRange(tops[50], 900, tops, heights, 1);
+        check("scroll render window nearby only",
+                range[0] == 49 && range[1] == 51,
+                range[0] + ".." + range[1]);
+        int[] rangeFirst = ReaderTools.renderRange(0, 900, tops, heights, 1);
+        int[] rangeLast = ReaderTools.renderRange(
+                tops[187], 900, tops, heights, 1);
+        check("scroll render window clamped ends",
+                rangeFirst[0] == 0 && rangeFirst[1] == 1
+                        && rangeLast[0] == 186 && rangeLast[1] == 187,
+                rangeFirst[0] + ".." + rangeFirst[1] + " / "
+                        + rangeLast[0] + ".." + rangeLast[1]);
+        check("scroll offset fraction clamp",
+                ReaderTools.offsetFraction(tops[3], tops[3], 1000) == 0f
+                        && Math.abs(ReaderTools.offsetFraction(
+                                tops[3] + 250, tops[3], 1000) - 0.25f) < 0.001f
+                        && ReaderTools.offsetFraction(0, tops[3], 1000) == 0f
+                        && ReaderTools.offsetFraction(
+                                tops[3] + 5000, tops[3], 1000) == 1f, "");
+        check("cbz random access page bytes",
+                Extract.cbzPageBytesRandom(new File(dir, "sample.cbz"),
+                        "page2.png").length > 100, "");
+
         // v1.4 reading stats
         java.util.TimeZone dhaka = java.util.TimeZone.getTimeZone("Asia/Dhaka");
         java.util.Calendar cal = java.util.Calendar.getInstance(dhaka);

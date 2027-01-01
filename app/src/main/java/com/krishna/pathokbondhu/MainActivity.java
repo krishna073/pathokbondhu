@@ -51,9 +51,11 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * পাঠকবন্ধু / PathokBondhu v1.13 — PDF/CBZ অটো পাতা বদল / auto
- * page-turn (timed, touch stops, small countdown number top-right,
- * no background), নাইট মোড / Night Mode (light warm
+ * পাঠকবন্ধু / PathokBondhu v1.14 — PDF/CBZ স্ক্রল মোড / scroll mode
+ * (pages stacked, scroll up to read, auto-scroll, only nearby
+ * pages rendered) beside পাতা মোড / page mode with অটো পাতা বদল /
+ * auto page-turn (timed, touch stops, small countdown number
+ * top-right, no background), নাইট মোড / Night Mode (light warm
  * cream page, dark text, moon button + warmth slider), greeting says the
  * reader's own name (asked once on fresh install, never on upgrade),
  * popular online shelf, real covers, black-gold logo, auto-scan,
@@ -136,6 +138,23 @@ public class MainActivity extends Activity {
     // v1.13 countdown: plain number top-right of the page, no background
     TextView autoPageCountdown;
     private long autoPageDeadlineMs = 0;
+    // v1.14 scroll mode (PDF/CBZ): stacked pages, nearby-only renders
+    TextView readerModePageBtn;
+    TextView readerModeScrollBtn;
+    PageScrollView pageScroll;
+    LinearLayout pageStack;
+    final List<ImageView> pageViews = new ArrayList<>();
+    Bitmap[] pageBitmaps;
+    int[] pageTops;
+    int[] pageHeights;
+    private int pageViewWidth = 0;
+    private int pageGapPx = 0;
+    private int pendingScrollY = -1;
+    private int lastStatsPage = 0;
+    private int readerLoadGen = 0;
+    private final java.util.Set<Integer> renderingPages =
+            new java.util.HashSet<>();
+    private final Runnable saveProgressDebounced = this::saveReaderProgress;
     private boolean foreground = false;
     private long lastActivityMs = 0;
     private int statsMaxCountedY = 0;
@@ -2343,7 +2362,18 @@ public class MainActivity extends Activity {
                     Math.min(1f, NightMode.factor(strength) + 0.3f))
                     : (theme() == 0 ? 0xFF05080D : pal().bg));
         for (TextView v : readerTextViews) v.setTextColor(nightPageInk());
-        if (readerScroll != null)
+        if (pageScroll != null) {
+            // scroll mode: warm tint on every stacked page, dark gap
+            pageScroll.setBackgroundColor(on ? NightMode.lerpColor(
+                    theme() == 0 ? 0xFF05080D : pal().bg, NightMode.CHROME_BG,
+                    Math.min(1f, NightMode.factor(strength) + 0.3f))
+                    : (theme() == 0 ? 0xFF05080D : pal().bg));
+            for (ImageView iv : pageViews) {
+                iv.setBackgroundColor(on ? NightMode.pageBg(strength)
+                        : 0xFFFFFFFF);
+                iv.setColorFilter(pageNightFilter());
+            }
+        } else if (readerScroll != null)
             readerScroll.setBackgroundColor(nightPageBg());
         for (ImageView iv : readerImageViews)
             iv.setColorFilter(on ? new ColorMatrixColorFilter(
@@ -2357,6 +2387,38 @@ public class MainActivity extends Activity {
      *  visible over theme A's dark page frame. */
     private int countdownColor() {
         return 0xFFA8741A;
+    }
+
+    /** Warm filter for a stacked page (PDF cream page / CBZ tint),
+     *  null when Night Mode is off. Same matrices as page mode. */
+    private ColorMatrixColorFilter pageNightFilter() {
+        if (!nightOn() || readerBook == null) return null;
+        return new ColorMatrixColorFilter(new ColorMatrix(
+                "pdf".equals(readerBook.type)
+                        ? NightMode.pageMatrix(nightStrength())
+                        : NightMode.imageMatrix(nightStrength())));
+    }
+
+    // ---- স্ক্রল মোড / scroll mode (v1.14, PDF/CBZ) ----
+    /** Remembered per app; default page mode, nothing changes
+     *  until Krishna switches in the ☀ panel. */
+    boolean scrollMode() {
+        return prefs.getBoolean("paged_scroll_mode", false);
+    }
+
+    /** Panel toggle: same page (and offset) in the new mode. */
+    void setReaderScrollMode(boolean scroll) {
+        if (scroll == scrollMode()) return;
+        saveReaderProgress(); // captures page + offset in scroll mode
+        stopAutoScroll();
+        stopAutoPageTurn();
+        prefs.edit().putBoolean("paged_scroll_mode", scroll).apply();
+        markActivity();
+        if (screen == SCREEN_READER && readerBook != null
+                && isPagedType(readerBook.type)) {
+            closePdf(); // reopened by loadPageBook in the new body
+            show(SCREEN_READER); // panel stays open, page preserved
+        }
     }
 
     private View readerToolsPanel() {
@@ -2442,73 +2504,109 @@ public class MainActivity extends Activity {
         });
         panel.addView(reset);
 
-        // auto row: text books auto-scroll; PDF/CBZ auto page-turn (v1.12)
+        // mode + auto rows: text books auto-scroll; PDF/CBZ page mode
+        // = auto page-turn (v1.12), scroll mode = auto-scroll (v1.14)
         panel.addView(spacer(8));
         if (readerBook != null && isTextType(readerBook.type)) {
+            readerModePageBtn = null;
+            readerModeScrollBtn = null;
             autoPageBtn = null;
             autoPageIntervalLabel = null;
-            LinearLayout arow = row();
-            autoScrollBtn = pillButton(autoScrolling
-                    ? t("অটো-স্ক্রল বন্ধ", "Stop auto-scroll")
-                    : t("অটো-স্ক্রল চালু", "Start auto-scroll"), autoScrolling,
-                    v -> { if (autoScrolling) stopAutoScroll(); else startAutoScroll(); });
-            arow.addView(autoScrollBtn);
-            TextView slower = tv("−", 22, p.ink, true);
-            slower.setPadding(dp(16), dp(6), dp(10), dp(6));
-            slower.setOnClickListener(v -> changeAutoSpeed(-1));
-            arow.addView(slower);
-            autoSpeedLabel = tv(t("গতি ", "Speed ")
-                    + num(ReaderTools.clampSpeed(
-                            prefs.getInt("autoscroll_speed", ReaderTools.SPEED_DEFAULT))),
-                    15, p.ink, true);
-            arow.addView(autoSpeedLabel);
-            TextView faster = tv("+", 22, p.ink, true);
-            faster.setPadding(dp(10), dp(6), dp(6), dp(6));
-            faster.setOnClickListener(v -> changeAutoSpeed(1));
-            arow.addView(faster);
-            panel.addView(arow);
-            panel.addView(tv(t("স্ক্রিনে ছুঁলেই অটো-স্ক্রল থেমে যাবে।",
-                    "Touching the screen pauses auto-scroll."), 13, p.mut, false));
+            addAutoScrollRow(panel, p);
         } else {
-            autoScrollBtn = null;
-            autoSpeedLabel = null;
-            // অটো পাতা বদল: timed page turn, touch stops (v1.12)
-            LinearLayout prow = row();
-            prow.addView(tv("⏱ " + t("অটো পাতা বদল", "Auto page turn"),
-                    15, p.ink, true));
-            View pspacer = new View(this);
-            prow.addView(pspacer, lp(0, 1));
-            ((LinearLayout.LayoutParams) pspacer.getLayoutParams()).weight = 1;
-            autoPageBtn = pillButton(autoPageTurning
-                    ? t("বন্ধ", "Off") : t("চালু", "On"), autoPageTurning,
-                    v -> { if (autoPageTurning) stopAutoPageTurn();
-                           else startAutoPageTurn(); });
-            prow.addView(autoPageBtn);
-            panel.addView(prow);
-            LinearLayout irow = row();
-            irow.setGravity(Gravity.CENTER);
-            TextView slower = tv("−", 24, p.ink, true);
-            slower.setMinWidth(dp(48));
-            slower.setMinHeight(dp(48));
-            slower.setGravity(Gravity.CENTER);
-            slower.setContentDescription(t("সময় কমাও", "Shorter interval"));
-            slower.setOnClickListener(v -> changeAutoPageInterval(-1));
-            irow.addView(slower);
-            autoPageIntervalLabel = tv(autoPageIntervalText(), 15, p.ink, true);
-            irow.addView(autoPageIntervalLabel);
-            TextView faster = tv("+", 24, p.ink, true);
-            faster.setMinWidth(dp(48));
-            faster.setMinHeight(dp(48));
-            faster.setGravity(Gravity.CENTER);
-            faster.setContentDescription(t("সময় বাড়াও", "Longer interval"));
-            faster.setOnClickListener(v -> changeAutoPageInterval(1));
-            irow.addView(faster);
-            panel.addView(irow);
-            panel.addView(tv(t("স্ক্রিনে ছুঁলেই থেমে যাবে। শেষ পাতায় নিজে বন্ধ হবে।",
-                    "Touching the screen stops it. It stops by itself "
-                            + "on the last page."), 13, p.mut, false));
+            // পাতা মোড / স্ক্রল মোড toggle (remembered, default page)
+            LinearLayout mrow = row();
+            readerModePageBtn = pillButton(t("পাতা মোড", "Page mode"),
+                    !scrollMode(), v -> setReaderScrollMode(false));
+            mrow.addView(readerModePageBtn, lp(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+            ((LinearLayout.LayoutParams)
+                    readerModePageBtn.getLayoutParams()).weight = 1;
+            View mgap = new View(this);
+            mrow.addView(mgap, lp(dp(10), 1));
+            readerModeScrollBtn = pillButton(t("স্ক্রল মোড", "Scroll mode"),
+                    scrollMode(), v -> setReaderScrollMode(true));
+            mrow.addView(readerModeScrollBtn, lp(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+            ((LinearLayout.LayoutParams)
+                    readerModeScrollBtn.getLayoutParams()).weight = 1;
+            panel.addView(mrow);
+            panel.addView(spacer(8));
+            if (scrollMode()) {
+                autoPageBtn = null;
+                autoPageIntervalLabel = null;
+                addAutoScrollRow(panel, p);
+            } else {
+                autoScrollBtn = null;
+                autoSpeedLabel = null;
+                addAutoPageRow(panel, p);
+            }
         }
         return panel;
+    }
+
+    /** অটো-স্ক্রল row: text books and PDF/CBZ scroll mode (v1.14). */
+    private void addAutoScrollRow(LinearLayout panel, Pal p) {
+        LinearLayout arow = row();
+        autoScrollBtn = pillButton(autoScrolling
+                ? t("অটো-স্ক্রল বন্ধ", "Stop auto-scroll")
+                : t("অটো-স্ক্রল চালু", "Start auto-scroll"), autoScrolling,
+                v -> { if (autoScrolling) stopAutoScroll(); else startAutoScroll(); });
+        arow.addView(autoScrollBtn);
+        TextView slower = tv("−", 22, p.ink, true);
+        slower.setPadding(dp(16), dp(6), dp(10), dp(6));
+        slower.setOnClickListener(v -> changeAutoSpeed(-1));
+        arow.addView(slower);
+        autoSpeedLabel = tv(t("গতি ", "Speed ")
+                + num(ReaderTools.clampSpeed(
+                        prefs.getInt("autoscroll_speed", ReaderTools.SPEED_DEFAULT))),
+                15, p.ink, true);
+        arow.addView(autoSpeedLabel);
+        TextView faster = tv("+", 22, p.ink, true);
+        faster.setPadding(dp(10), dp(6), dp(6), dp(6));
+        faster.setOnClickListener(v -> changeAutoSpeed(1));
+        arow.addView(faster);
+        panel.addView(arow);
+        panel.addView(tv(t("স্ক্রিনে ছুঁলেই অটো-স্ক্রল থেমে যাবে।",
+                "Touching the screen pauses auto-scroll."), 13, p.mut, false));
+    }
+
+    /** অটো পাতা বদল row: PDF/CBZ page mode only (v1.12). */
+    private void addAutoPageRow(LinearLayout panel, Pal p) {
+        LinearLayout prow = row();
+        prow.addView(tv("⏱ " + t("অটো পাতা বদল", "Auto page turn"),
+                15, p.ink, true));
+        View pspacer = new View(this);
+        prow.addView(pspacer, lp(0, 1));
+        ((LinearLayout.LayoutParams) pspacer.getLayoutParams()).weight = 1;
+        autoPageBtn = pillButton(autoPageTurning
+                ? t("বন্ধ", "Off") : t("চালু", "On"), autoPageTurning,
+                v -> { if (autoPageTurning) stopAutoPageTurn();
+                       else startAutoPageTurn(); });
+        prow.addView(autoPageBtn);
+        panel.addView(prow);
+        LinearLayout irow = row();
+        irow.setGravity(Gravity.CENTER);
+        TextView slower = tv("−", 24, p.ink, true);
+        slower.setMinWidth(dp(48));
+        slower.setMinHeight(dp(48));
+        slower.setGravity(Gravity.CENTER);
+        slower.setContentDescription(t("সময় কমাও", "Shorter interval"));
+        slower.setOnClickListener(v -> changeAutoPageInterval(-1));
+        irow.addView(slower);
+        autoPageIntervalLabel = tv(autoPageIntervalText(), 15, p.ink, true);
+        irow.addView(autoPageIntervalLabel);
+        TextView faster = tv("+", 24, p.ink, true);
+        faster.setMinWidth(dp(48));
+        faster.setMinHeight(dp(48));
+        faster.setGravity(Gravity.CENTER);
+        faster.setContentDescription(t("সময় বাড়াও", "Longer interval"));
+        faster.setOnClickListener(v -> changeAutoPageInterval(1));
+        irow.addView(faster);
+        panel.addView(irow);
+        panel.addView(tv(t("স্ক্রিনে ছুঁলেই থেমে যাবে। শেষ পাতায় নিজে বন্ধ হবে।",
+                "Touching the screen stops it. It stops by itself "
+                        + "on the last page."), 13, p.mut, false));
     }
 
     private void changeAutoSpeed(int delta) {
@@ -2543,8 +2641,10 @@ public class MainActivity extends Activity {
     };
 
     void startAutoScroll() {
+        // text books always; PDF/CBZ only in scroll mode (v1.14)
         if (readerScroll == null || readerBook == null
-                || !isTextType(readerBook.type)) return;
+                || !(isTextType(readerBook.type)
+                        || (isPagedType(readerBook.type) && scrollMode()))) return;
         autoScrolling = true;
         autoRemainder = 0;
         autoLastTickMs = System.currentTimeMillis();
@@ -2648,7 +2748,7 @@ public class MainActivity extends Activity {
         @Override public void run() {
             if (!autoPageTurning) return;
             if (screen != SCREEN_READER || readerBook == null
-                    || !isPagedType(readerBook.type)) {
+                    || !isPagedType(readerBook.type) || scrollMode()) {
                 stopAutoPageTurn();
                 return;
             }
@@ -2675,7 +2775,9 @@ public class MainActivity extends Activity {
     };
 
     void startAutoPageTurn() {
-        if (readerBook == null || !isPagedType(readerBook.type)) return;
+        // page mode only; scroll mode uses auto-scroll instead
+        if (readerBook == null || !isPagedType(readerBook.type)
+                || scrollMode()) return;
         if (readerBook.pageCount > 0 && !ReaderTools.hasNextPage(
                 readerBook.page, readerBook.pageCount)) {
             toast(t("শেষ পাতায় আছো — আর পাতা নেই।",
@@ -2798,7 +2900,45 @@ public class MainActivity extends Activity {
         pdfImage = null;
         readerFrame = null;
         autoPageCountdown = null;
+        pageScroll = null;
+        pageStack = null;
+        pageViews.clear();
+        recyclePageBitmaps();
+        pageTops = null;
+        pageHeights = null;
+        pendingScrollY = -1;
+        renderingPages.clear();
         if (readerBook == null) return new View(this);
+        if (isPagedType(readerBook.type) && scrollMode()) {
+            // স্ক্রল মোড (v1.14): pages stacked, scroll up to read.
+            // No tap zones / swipe turn here; 2s hold copies the
+            // page under the finger; touch stops auto-scroll.
+            PageScrollView scroll = new PageScrollView(this);
+            pageScroll = scroll;
+            readerScroll = scroll; // auto-scroll machinery reuses it
+            scroll.setFillViewport(true);
+            pageStack = column();
+            pageStack.setPadding(dp(8), dp(12), dp(8), dp(12));
+            readerContent = pageStack;
+            scroll.addView(pageStack);
+            scroll.setTouchDownListener(() -> {
+                markActivity();
+                stopAutoScroll(); // touching pauses auto-scroll
+            });
+            scroll.setHoldListener((x, y) -> {
+                if (pageTops == null) return;
+                int page = ReaderTools.pageAtY(
+                        scroll.getScrollY() + (int) y, pageTops, pageHeights);
+                longPressPage(page);
+            });
+            scroll.setOnScrollChangeListener((v, x, y, ox, oy) ->
+                    onPageScrollChanged(y));
+            scroll.addOnLayoutChangeListener((v, l, t, r, b,
+                    ol, ot, orr, ob) -> applyPendingScroll());
+            applyNightLive();
+            loadPageBook();
+            return scroll;
+        }
         if ("pdf".equals(readerBook.type) || "cbz".equals(readerBook.type)) {
             SwipeFrameLayout frame = new SwipeFrameLayout(this);
             frame.setSwipeListener(dir -> turnPageSwipe(dir), dp(56));
@@ -3017,6 +3157,15 @@ public class MainActivity extends Activity {
                 && readerBook.pageCount > 0) {
             readerBook.progress = readerBook.pageCount <= 1 ? 1
                     : (double) readerBook.page / (readerBook.pageCount - 1);
+            // scroll mode: remember how far into the page he was
+            if (scrollMode() && pageScroll != null && pageTops != null
+                    && readerBook.page >= 0
+                    && readerBook.page < pageTops.length) {
+                readerBook.pageOffset = ReaderTools.offsetFraction(
+                        pageScroll.getScrollY(),
+                        pageTops[readerBook.page],
+                        pageHeights[readerBook.page]);
+            }
         }
         Books.save(this, books);
     }
@@ -3025,30 +3174,273 @@ public class MainActivity extends Activity {
     private List<String> cbzPages;
     private void loadPageBook() {
         final Books.Book b = readerBook;
+        final int gen = ++readerLoadGen;
         final File file = Books.bookFile(this, b); // original for reference books
         new Thread(() -> {
             try {
+                int aspectW = 1, aspectH = 1; // current page, for stack sizing
                 if ("pdf".equals(b.type)) {
-                    pdfFd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
-                    pdfRenderer = new PdfRenderer(pdfFd);
-                    b.pageCount = pdfRenderer.getPageCount();
+                    ParcelFileDescriptor fd = ParcelFileDescriptor.open(
+                            file, ParcelFileDescriptor.MODE_READ_ONLY);
+                    PdfRenderer renderer = new PdfRenderer(fd);
+                    synchronized (MainActivity.this) {
+                        pdfFd = fd;
+                        pdfRenderer = renderer;
+                        b.pageCount = renderer.getPageCount();
+                        int cur = Math.max(0, Math.min(b.page, b.pageCount - 1));
+                        PdfRenderer.Page page = renderer.openPage(cur);
+                        aspectW = Math.max(1, page.getWidth());
+                        aspectH = Math.max(1, page.getHeight());
+                        page.close();
+                    }
                 } else {
                     cbzPages = Extract.cbzPageNames(file);
                     b.pageCount = cbzPages.size();
                     if (b.pageCount == 0) throw new Exception("empty cbz");
+                    int cur = Math.max(0, Math.min(b.page, b.pageCount - 1));
+                    byte[] bytes = Extract.cbzPageBytesRandom(
+                            file, cbzPages.get(cur));
+                    android.graphics.BitmapFactory.Options bounds =
+                            new android.graphics.BitmapFactory.Options();
+                    bounds.inJustDecodeBounds = true;
+                    android.graphics.BitmapFactory.decodeByteArray(
+                            bytes, 0, bytes.length, bounds);
+                    if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                        aspectW = bounds.outWidth;
+                        aspectH = bounds.outHeight;
+                    }
                 }
                 if (b.page < 0) b.page = 0;
                 if (b.page >= b.pageCount) b.page = Math.max(0, b.pageCount - 1);
-                ui.post(() -> { if (readerBook == b) renderPage(); });
+                final int aw = aspectW, ah = aspectH;
+                ui.post(() -> {
+                    if (readerBook != b || gen != readerLoadGen) return;
+                    if (scrollMode() && pageScroll != null)
+                        buildPageStack(b, aw, ah);
+                    else
+                        renderPage();
+                });
             } catch (Exception e) {
                 ui.post(() -> {
-                    if (readerBook != b) return;
+                    if (readerBook != b || gen != readerLoadGen) return;
                     errorDialog("এই বইটা খোলা যায়নি। ফাইলটা নষ্ট হতে পারে।",
                             "This book could not be opened. The file may be damaged.");
                     show(prevScreen);
                 });
             }
         }).start();
+    }
+
+    /** Scroll mode: one placeholder per page (uniform aspect from
+     *  the current page, corrected per page as it renders), small
+     *  gap between pages. Only nearby pages ever get bitmaps. */
+    private void buildPageStack(Books.Book b, int aspectW, int aspectH) {
+        if (pageStack == null || pageScroll == null) return;
+        pageStack.removeAllViews();
+        pageViews.clear();
+        renderingPages.clear();
+        int count = Math.max(0, b.pageCount);
+        pageBitmaps = new Bitmap[count];
+        pageTops = new int[count];
+        pageHeights = new int[count];
+        pageViewWidth = Math.max(200,
+                getResources().getDisplayMetrics().widthPixels - dp(16));
+        pageGapPx = dp(12);
+        int h = ReaderTools.pageHeightForWidth(aspectW, aspectH, pageViewWidth);
+        int top = dp(12); // stack top padding
+        for (int i = 0; i < count; i++) {
+            pageHeights[i] = h;
+            pageTops[i] = top;
+            top += h + pageGapPx;
+            ImageView iv = new ImageView(this);
+            iv.setScaleType(ImageView.ScaleType.FIT_XY);
+            iv.setBackgroundColor(nightOn()
+                    ? NightMode.pageBg(nightStrength()) : 0xFFFFFFFF);
+            iv.setColorFilter(pageNightFilter());
+            iv.setContentDescription(t("পাতা ", "Page ") + (i + 1));
+            LinearLayout.LayoutParams ip = lp(pageViewWidth, h);
+            if (i > 0) ip.topMargin = pageGapPx;
+            pageStack.addView(iv, ip);
+            pageViews.add(iv);
+        }
+        lastStatsPage = b.page; // restoring position counts nothing
+        updatePageLabel();
+        int target = count == 0 ? 0 : pageTops[b.page]
+                + Math.round(b.pageOffset * pageHeights[b.page]);
+        pendingScrollY = Math.max(0, target);
+        pageScroll.post(this::applyPendingScroll);
+        saveReaderProgressSoon();
+    }
+
+    /** Apply the restored scroll position once layout has a height. */
+    private void applyPendingScroll() {
+        if (pendingScrollY < 0 || pageScroll == null || pageStack == null)
+            return;
+        if (pageScroll.getHeight() <= 0 || pageStack.getHeight() <= 0)
+            return; // layout listener will call again
+        int max = Math.max(0, pageStack.getHeight() - pageScroll.getHeight());
+        int y = Math.min(pendingScrollY, max);
+        pendingScrollY = -1;
+        pageScroll.scrollTo(0, y);
+        onPageScrollChanged(y);
+    }
+
+    private void updatePageLabel() {
+        if (pdfPageLabel != null && readerBook != null) {
+            pdfPageLabel.setText(t("পাতা ", "Page ")
+                    + (readerBook.page + 1) + " / " + readerBook.pageCount);
+        }
+    }
+
+    /** Scroll mode tracking: current page = mostly visible page;
+     *  label, stats (forward pages), progress and the render
+     *  window all follow it. */
+    private void onPageScrollChanged(int y) {
+        if (pageScroll == null || pageTops == null || readerBook == null)
+            return;
+        markActivity();
+        int page = ReaderTools.mostlyVisiblePage(
+                y, Math.max(1, pageScroll.getHeight()), pageTops, pageHeights);
+        if (page != readerBook.page) {
+            readerBook.page = page;
+            updatePageLabel();
+            if (page > lastStatsPage) addStats(0, page - lastStatsPage);
+            lastStatsPage = page;
+        }
+        renderScrollWindow();
+        ui.removeCallbacks(saveProgressDebounced);
+        ui.postDelayed(saveProgressDebounced, 600);
+    }
+
+    /** Render pages touching the viewport ±1; recycle the rest, so
+     *  a long book holds only a few page bitmaps at a time. */
+    private void renderScrollWindow() {
+        if (pageScroll == null || pageTops == null || readerBook == null)
+            return;
+        int[] range = ReaderTools.renderRange(pageScroll.getScrollY(),
+                Math.max(1, pageScroll.getHeight()), pageTops, pageHeights, 1);
+        for (int i = 0; i < pageViews.size(); i++) {
+            if (i >= range[0] && i <= range[1]) {
+                if (pageBitmaps[i] == null && !renderingPages.contains(i))
+                    renderScrollPage(i);
+            } else if (pageBitmaps[i] != null) {
+                pageViews.get(i).setImageBitmap(null);
+                pageBitmaps[i].recycle();
+                pageBitmaps[i] = null;
+            }
+        }
+    }
+
+    private void renderScrollPage(final int index) {
+        final Books.Book b = readerBook;
+        final int gen = readerLoadGen;
+        final int width = pageViewWidth;
+        renderingPages.add(index);
+        new Thread(() -> {
+            Bitmap bmp = null;
+            try {
+                if ("pdf".equals(b.type)) {
+                    synchronized (MainActivity.this) {
+                        if (pdfRenderer == null || index >= pdfRenderer.getPageCount())
+                            throw new Exception("no renderer");
+                        PdfRenderer.Page page = pdfRenderer.openPage(index);
+                        int h = ReaderTools.pageHeightForWidth(
+                                page.getWidth(), page.getHeight(), width);
+                        bmp = Bitmap.createBitmap(width, h,
+                                Bitmap.Config.RGB_565);
+                        bmp.eraseColor(0xFFFFFFFF);
+                        page.render(bmp, null, null,
+                                PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                        page.close();
+                    }
+                } else {
+                    byte[] bytes = Extract.cbzPageBytesRandom(
+                            Books.bookFile(this, b), cbzPages.get(index));
+                    bmp = decodePageBitmap(bytes, width);
+                    if (bmp == null) throw new Exception("bad image");
+                }
+            } catch (Exception e) {
+                if (bmp != null) { bmp.recycle(); bmp = null; }
+            }
+            final Bitmap showBmp = bmp;
+            ui.post(() -> {
+                renderingPages.remove(index);
+                boolean stale = readerBook != b || gen != readerLoadGen
+                        || pageScroll == null || pageTops == null
+                        || index >= pageViews.size();
+                if (stale) {
+                    if (showBmp != null) showBmp.recycle();
+                    return;
+                }
+                if (showBmp == null) return; // blank placeholder stays
+                int[] range = ReaderTools.renderRange(
+                        pageScroll.getScrollY(),
+                        Math.max(1, pageScroll.getHeight()),
+                        pageTops, pageHeights, 1);
+                if (index < range[0] || index > range[1]) {
+                    showBmp.recycle(); // scrolled away meanwhile
+                    return;
+                }
+                if (pageBitmaps[index] != null) pageBitmaps[index].recycle();
+                pageBitmaps[index] = showBmp;
+                ImageView iv = pageViews.get(index);
+                iv.setImageBitmap(showBmp);
+                // correct the placeholder height if this page's real
+                // aspect differs, keeping the reading position anchored
+                int realH = ReaderTools.pageHeightForWidth(
+                        showBmp.getWidth(), showBmp.getHeight(), width);
+                int delta = realH - pageHeights[index];
+                if (Math.abs(delta) > dp(2)) {
+                    pageHeights[index] = realH;
+                    for (int i = index + 1; i < pageTops.length; i++)
+                        pageTops[i] += delta;
+                    iv.getLayoutParams().height = realH;
+                    iv.requestLayout();
+                    if (pageTops[index] < pageScroll.getScrollY())
+                        pageScroll.scrollBy(0, delta);
+                }
+            });
+        }).start();
+    }
+
+    /** CBZ page decoded near view width, RGB_565 to stay light. */
+    private Bitmap decodePageBitmap(byte[] bytes, int width) {
+        android.graphics.BitmapFactory.Options bounds =
+                new android.graphics.BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        android.graphics.BitmapFactory.decodeByteArray(
+                bytes, 0, bytes.length, bounds);
+        if (bounds.outWidth <= 0) return null;
+        int sample = 1;
+        while (bounds.outWidth / (sample * 2) >= width) sample *= 2;
+        android.graphics.BitmapFactory.Options opts =
+                new android.graphics.BitmapFactory.Options();
+        opts.inSampleSize = sample;
+        opts.inPreferredConfig = Bitmap.Config.RGB_565;
+        Bitmap bmp = android.graphics.BitmapFactory.decodeByteArray(
+                bytes, 0, bytes.length, opts);
+        if (bmp == null) return null;
+        if (bmp.getWidth() != width) {
+            int h = ReaderTools.pageHeightForWidth(
+                    bmp.getWidth(), bmp.getHeight(), width);
+            Bitmap scaled = Bitmap.createScaledBitmap(bmp, width, h, true);
+            if (scaled != bmp) bmp.recycle();
+            bmp = scaled;
+        }
+        return bmp;
+    }
+
+    /** Scroll mode: go to a page (footer buttons, bookmarks). */
+    private void goToScrollPage(int page, float offset, boolean smooth) {
+        if (pageScroll == null || pageTops == null || pageTops.length == 0)
+            return;
+        int target = Math.max(0, Math.min(page, pageTops.length - 1));
+        lastStatsPage = target; // a jump is not pages read
+        int y = pageTops[target]
+                + Math.round(offset * pageHeights[target]);
+        if (smooth) pageScroll.smoothScrollTo(0, y);
+        else pageScroll.scrollTo(0, y);
+        onPageScrollChanged(pageScroll.getScrollY());
     }
 
     private void renderPage() {
@@ -3110,9 +3502,25 @@ public class MainActivity extends Activity {
         renderPage();
     }
 
-    /** Prev/Next button: while auto page-turn runs, the first tap
-     *  only stops it (no page turn from that same touch). */
+    /** Prev/Next button: while an auto mode runs, the first tap
+     *  only stops it (no page turn from that same touch). In scroll
+     *  mode the button smooth-scrolls to the neighbouring page. */
     private void manualTurnPage(int delta) {
+        if (scrollMode() && pageScroll != null) {
+            if (autoScrolling) {
+                stopAutoScroll();
+                toast(t("অটো-স্ক্রল বন্ধ হলো।", "Auto-scroll stopped."));
+                return;
+            }
+            if (readerBook != null) {
+                int target = readerBook.page + delta;
+                if (delta > 0 && target < readerBook.pageCount)
+                    addStats(0, 1); // forward button = a page read
+                goToScrollPage(target, 0f, true);
+            }
+            markActivity();
+            return;
+        }
         if (autoPageTurning) {
             stopAutoPageTurn();
             toast(t("অটো পাতা বদল বন্ধ হলো।", "Auto page turn stopped."));
@@ -3222,6 +3630,11 @@ public class MainActivity extends Activity {
 
     /** Long-press on PDF/CBZ page: copy/share the page's text layer. */
     private void longPressPage() {
+        if (readerBook != null) longPressPage(readerBook.page);
+    }
+
+    /** Scroll mode hold: the page under the finger, not just current. */
+    private void longPressPage(int pageIndex) {
         if (readerBook == null) return;
         if ("cbz".equals(readerBook.type)) {
             toast(t("ছবির বই থেকে লেখা কপি করা যায় না",
@@ -3230,7 +3643,7 @@ public class MainActivity extends Activity {
         }
         if (!"pdf".equals(readerBook.type)) return;
         final Books.Book b = readerBook;
-        final int page = b.page;
+        final int page = Math.max(0, Math.min(pageIndex, b.pageCount - 1));
         toast(t("পাতার লেখা খুঁজছি…", "Looking for page text…"));
         new Thread(() -> {
             String text = PdfText.extractPageText(
@@ -3276,7 +3689,22 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    private void closePdf() {
+    private void recyclePageBitmaps() {
+        if (pageBitmaps != null) {
+            for (int i = 0; i < pageBitmaps.length; i++) {
+                if (pageBitmaps[i] != null) {
+                    pageBitmaps[i].recycle();
+                    pageBitmaps[i] = null;
+                }
+            }
+        }
+        pageBitmaps = null;
+    }
+
+    /** Synchronized with page renders, which hold the same lock
+     *  while a PdfRenderer page is open. */
+    private synchronized void closePdf() {
+        recyclePageBitmaps();
         try { if (pdfRenderer != null) pdfRenderer.close(); } catch (Exception ignored) {}
         try { if (pdfFd != null) pdfFd.close(); } catch (Exception ignored) {}
         pdfRenderer = null;
@@ -3318,7 +3746,11 @@ public class MainActivity extends Activity {
                     int pos = readerBook.bookmarks.get(which)[0];
                     if ("pdf".equals(readerBook.type) || "cbz".equals(readerBook.type)) {
                         readerBook.page = Math.max(0, Math.min(pos, readerBook.pageCount - 1));
-                        renderPage();
+                        readerBook.pageOffset = 0;
+                        if (scrollMode() && pageScroll != null)
+                            goToScrollPage(readerBook.page, 0f, false);
+                        else
+                            renderPage();
                     } else if (readerScroll != null) {
                         readerScroll.post(() -> readerScroll.scrollTo(0, pos));
                     }

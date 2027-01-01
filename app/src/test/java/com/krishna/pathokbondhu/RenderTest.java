@@ -24,7 +24,7 @@ import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34, qualifiers = "w412dp-h915dp-xxhdpi",
-        manifest = "/home/hatch/workspace/book-app/.build/build13/AndroidManifest.xml",
+        manifest = "/home/hatch/workspace/book-app/.build/build15/AndroidManifest.xml",
         resourceDir = "/home/hatch/workspace/book-app/app/src/main/res")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class RenderTest {
@@ -51,7 +51,8 @@ public class RenderTest {
 
     static List<Books.Book> seed(Context ctx) throws Exception {
         ctx.getSharedPreferences("pathokbondhu", Context.MODE_PRIVATE).edit()
-                .putBoolean("nocopy_migration_done", true).commit();
+                .putBoolean("nocopy_migration_done", true)
+                .remove("paged_scroll_mode").commit(); // default page mode
         long now = System.currentTimeMillis();
         List<Books.Book> list = new ArrayList<>();
         list.add(seedBook(ctx, "s1", "গল্পগুচ্ছ", "রবীন্দ্রনাথ ঠাকুর", "epub",
@@ -956,6 +957,182 @@ public class RenderTest {
         assertTrue("keep-awake released", (a.getWindow().getAttributes().flags
                 & android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) == 0);
         System.out.println("AUTO PAGE TURN OK");
+    }
+
+    static void waitPageLabel(MainActivity a, String label) throws Exception {
+        for (int i = 0; i < 60; i++) {
+            Thread.sleep(100); ShadowLooper.idleMainLooper();
+            if (findText(a.getWindow().getDecorView(), label) != null) return;
+        }
+        fail("page label never appeared: " + label);
+    }
+
+    static void waitPageBitmaps(MainActivity a, int... pages) throws Exception {
+        for (int i = 0; i < 60; i++) {
+            Thread.sleep(100); ShadowLooper.idleMainLooper();
+            boolean ok = a.pageBitmaps != null;
+            if (ok) for (int pg : pages)
+                if (pg >= a.pageBitmaps.length || a.pageBitmaps[pg] == null)
+                    ok = false;
+            if (ok) return;
+        }
+        fail("scroll page bitmaps never rendered");
+    }
+
+    @Test public void scrollModeStackTrackingAutoScrollAndModeSwitch()
+            throws Exception {
+        Context ctx = RuntimeEnvironment.getApplication();
+        android.content.SharedPreferences prefs = ctx.getSharedPreferences(
+                "pathokbondhu", Context.MODE_PRIVATE);
+        prefs.edit().putBoolean("lang_en", false).putInt("theme", 0)
+                .putBoolean("night_mode", false)
+                .remove("reading_stats").commit();
+        List<Books.Book> seeded = seed(ctx); // removes paged_scroll_mode
+        MainActivity a = Robolectric.buildActivity(MainActivity.class)
+                .create().start().resume().visible().get();
+        ShadowLooper.idleMainLooper();
+        Books.Book cbz = seeded.get(2);
+        a.openBook(cbz); // CBZ, 3 pages; PDF shares this reader
+        waitPageLabel(a, "1 / 3");
+        assertFalse("default is page mode", a.scrollMode());
+        assertNull("no scroll stack in page mode", a.pageScroll);
+        assertNotNull("page area in page mode", findByClass(
+                a.getWindow().getDecorView(), SwipeFrameLayout.class));
+
+        // panel: mode toggle present, auto page-turn in page mode
+        TextView sun = findText(a.getWindow().getDecorView(), "☀");
+        assertNotNull(sun);
+        sun.performClick();
+        ShadowLooper.idleMainLooper();
+        assertNotNull("page mode btn", a.readerModePageBtn);
+        assertNotNull("scroll mode btn", a.readerModeScrollBtn);
+        assertEquals("পাতা মোড", a.readerModePageBtn.getText().toString());
+        assertEquals("স্ক্রল মোড", a.readerModeScrollBtn.getText().toString());
+        assertNotNull("auto page row in page mode", a.autoPageBtn);
+        assertNull("no auto-scroll row in page mode", findText(
+                a.getWindow().getDecorView(), "অটো-স্ক্রল চালু"));
+
+        // switch to scroll mode: persisted, stacked pages, same page
+        a.readerModeScrollBtn.performClick();
+        ShadowLooper.idleMainLooper();
+        assertTrue("scroll pref saved", prefs.getBoolean(
+                "paged_scroll_mode", false));
+        waitPageLabel(a, "1 / 3");
+        assertNotNull("scroll stack built", a.pageScroll);
+        assertEquals("one view per page", 3, a.pageViews.size());
+        assertEquals("stack children", 3, a.pageStack.getChildCount());
+        assertNull("no auto page row in scroll mode", a.autoPageBtn);
+        assertNull("no countdown in scroll mode", a.autoPageCountdown);
+        assertNotNull("auto-scroll row in scroll mode", findText(
+                a.getWindow().getDecorView(), "অটো-স্ক্রল চালু"));
+        render(a, "/home/hatch/workspace/book-app/test-render-scrollmode-panel-bn.png");
+        waitPageBitmaps(a, 0, 1);
+        assertTrue("pages stacked with gap",
+                a.pageTops[1] > a.pageTops[0] + a.pageHeights[0]);
+        System.out.println("SCROLL heights=" + a.pageHeights[0]
+                + " tops=" + a.pageTops[0] + "," + a.pageTops[1]
+                + " scrollH=" + a.pageScroll.getHeight());
+
+        // close the panel, scroll so two pages show cleanly;
+        // tracking follows the mostly-visible page
+        sun.performClick();
+        ShadowLooper.idleMainLooper();
+        a.pageScroll.scrollTo(0, a.pageTops[0] + a.pageHeights[0] * 3 / 5);
+        ShadowLooper.idleMainLooper();
+        render(a, "/home/hatch/workspace/book-app/test-render-scrollmode-bn.png");
+        a.pageScroll.scrollTo(0, a.pageTops[1] + 10);
+        ShadowLooper.idleMainLooper();
+        assertEquals("tracking page 2", 1, cbz.page);
+        assertNotNull("label page 2", findText(
+                a.getWindow().getDecorView(), "2 / 3"));
+        waitPageBitmaps(a, 1, 2);
+        long pagesRead = Stats.totalPages(
+                Stats.parse(prefs.getString("reading_stats", "")));
+        assertTrue("stats counted scrolled page", pagesRead >= 1);
+
+        // tap side / horizontal swipe do NOT turn in scroll mode
+        float sw = a.pageScroll.getWidth();
+        tap(a.pageScroll, sw * 0.9f);
+        assertEquals("tap does not turn", 1, cbz.page);
+        swipe(a.pageScroll, sw * 0.9f, sw * 0.1f);
+        assertEquals("horizontal swipe does not turn", 1, cbz.page);
+
+        // 2-second hold still asks for copy (CBZ: plain message)
+        org.robolectric.shadows.ShadowToast.reset();
+        hold(a.pageScroll, sw * 0.5f, 2100);
+        assertEquals("hold copy message",
+                "ছবির বই থেকে লেখা কপি করা যায় না",
+                org.robolectric.shadows.ShadowToast.getTextOfLatestToast());
+
+        // auto-scroll moves, touch stops it (reopen the panel first)
+        sun.performClick();
+        ShadowLooper.idleMainLooper();
+        TextView startBtn = findText(a.getWindow().getDecorView(),
+                "অটো-স্ক্রল চালু");
+        assertNotNull(startBtn);
+        int yBefore = a.pageScroll.getScrollY();
+        startBtn.performClick();
+        ShadowLooper.idleMainLooper();
+        assertTrue("auto-scroll running", a.autoScrolling);
+        for (int i = 0; i < 80 && a.pageScroll.getScrollY() <= yBefore; i++) {
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(
+                    java.time.Duration.ofMillis(100));
+            ShadowLooper.idleMainLooper();
+            Thread.sleep(20);
+        }
+        assertTrue("auto-scroll advances",
+                a.pageScroll.getScrollY() > yBefore);
+        long t = android.os.SystemClock.uptimeMillis();
+        a.pageScroll.dispatchTouchEvent(android.view.MotionEvent.obtain(
+                t, t, android.view.MotionEvent.ACTION_DOWN, 500f, 600f, 0));
+        ShadowLooper.idleMainLooper();
+        assertFalse("touch stops auto-scroll", a.autoScrolling);
+
+        // night tint applies to stacked pages
+        prefs.edit().putBoolean("night_mode", true).commit();
+        a.applyNightLive();
+        assertNotNull("night filter on stacked page",
+                a.pageViews.get(1).getColorFilter());
+        render(a, "/home/hatch/workspace/book-app/test-render-scrollmode-night-bn.png");
+        prefs.edit().putBoolean("night_mode", false).commit();
+        a.applyNightLive();
+        assertNull("night filter off", a.pageViews.get(1).getColorFilter());
+
+        // leave mid-page, reopen: scroll mode + page + offset restored
+        a.pageScroll.scrollTo(0, a.pageTops[1] + a.pageHeights[1] / 3);
+        ShadowLooper.idleMainLooper();
+        a.onBackPressed();
+        ShadowLooper.idleMainLooper();
+        assertEquals("offset saved", 1f / 3f, cbz.pageOffset, 0.05f);
+        a.openBook(cbz);
+        waitPageLabel(a, "2 / 3");
+        assertNotNull("still scroll mode on reopen", a.pageScroll);
+        for (int i = 0; i < 60; i++) {
+            Thread.sleep(100); ShadowLooper.idleMainLooper();
+            render(a, "/home/hatch/workspace/book-app/test-render-scrollmode-reopen-bn.png");
+            if (a.pageScroll.getScrollY() > a.pageTops[1]) break;
+        }
+        System.out.println("SCROLL reopen scrollY=" + a.pageScroll.getScrollY()
+                + " top1=" + a.pageTops[1]);
+        assertTrue("offset restored",
+                a.pageScroll.getScrollY() > a.pageTops[1] + 100);
+        assertEquals("same page on reopen", 1, cbz.page);
+
+        // switch back to page mode: same page, countdown machinery back
+        TextView sun2 = findText(a.getWindow().getDecorView(), "☀");
+        assertNotNull(sun2);
+        sun2.performClick();
+        ShadowLooper.idleMainLooper();
+        assertNotNull(a.readerModePageBtn);
+        a.readerModePageBtn.performClick();
+        ShadowLooper.idleMainLooper();
+        assertFalse("page pref saved", prefs.getBoolean(
+                "paged_scroll_mode", true));
+        waitPageLabel(a, "2 / 3");
+        assertNull("stack gone in page mode", a.pageScroll);
+        assertNotNull("countdown view back", a.autoPageCountdown);
+        assertEquals("same page in page mode", 1, cbz.page);
+        System.out.println("SCROLL MODE OK");
     }
 
     @Test public void emptyLibraryRenders() throws Exception {

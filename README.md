@@ -39,6 +39,14 @@ books, and free books online, in one place.
   Brightness slider in the reader (remembered), auto-scroll in text
   books (adjustable speed, touch pauses), and reading stats on Home
   and in Settings (today / last 7 days / pages / streak, local only).
+- **স্ক্রল মোড / Scroll mode** (v1.14) — PDF/CBZ-তে ☀ প্যানেল থেকে
+  পাতা মোড / স্ক্রল মোড বেছে নেওয়া যায় (পছন্দ মনে থাকে, ডিফল্ট পাতা
+  মোড)। স্ক্রল মোডে পাতা একটার পর একটা সাজানো, উপরে টেনে পড়া,
+  অটো-স্ক্রল চলে; কাছের পাতাই রেন্ডার হয় বলে বড় বইতেও হালকা।
+  Page mode / Scroll mode toggle in the ☀ panel for PDF/CBZ
+  (remembered, page mode by default). Scroll mode stacks the pages
+  for scroll-up reading with auto-scroll; only nearby pages are
+  rendered, so big books stay light.
 - **অটো পাতা বদল / Auto page turn** (v1.12, কাউন্টডাউন v1.13) — PDF/CBZ-তে
   ☀ প্যানেল থেকে চালু করলে প্রতি ১০–১২০ সেকেন্ডে (ডিফল্ট ৩০) পাতা নিজে
   বদলাবে; পাতার ডান পাশে উপরে ছোট কাউন্টডাউন সংখ্যা (ব্যাকগ্রাউন্ড ছাড়া)

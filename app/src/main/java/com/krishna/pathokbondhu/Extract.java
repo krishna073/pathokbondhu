@@ -670,6 +670,26 @@ public final class Extract {
         throw new IOException("page-not-found");
     }
 
+    /**
+     * One CBZ page by random access (v1.14 scroll mode renders a few
+     * neighbouring pages; scanning the zip from the start for each
+     * would inflate every skipped page). Falls back to the streaming
+     * reader when the central directory can't be used.
+     */
+    public static byte[] cbzPageBytesRandom(File f, String name) throws IOException {
+        try (java.util.zip.ZipFile zf = new java.util.zip.ZipFile(f)) {
+            ZipEntry e = zf.getEntry(name);
+            if (e != null) {
+                try (InputStream in = zf.getInputStream(e)) {
+                    return readAll(in, 32L * 1024 * 1024);
+                }
+            }
+        } catch (IOException ignored) {
+            // fall through to the streaming reader below
+        }
+        return cbzPageBytes(f, name);
+    }
+
     static int naturalCompare(String a, String b) {
         int i = 0, j = 0;
         while (i < a.length() && j < b.length()) {
