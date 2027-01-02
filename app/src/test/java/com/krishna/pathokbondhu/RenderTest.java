@@ -24,7 +24,7 @@ import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34, qualifiers = "w412dp-h915dp-xxhdpi",
-        manifest = "/home/hatch/workspace/book-app/.build/build15/AndroidManifest.xml",
+        manifest = "/home/hatch/workspace/book-app/.build/build16/AndroidManifest.xml",
         resourceDir = "/home/hatch/workspace/book-app/app/src/main/res")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class RenderTest {
@@ -49,9 +49,33 @@ public class RenderTest {
         return b;
     }
 
+    /** Fake heart backend: tests never hit the real counter. */
+    static final class FakeHeart implements Heart.Api {
+        long count = 20;
+        boolean online = true;
+        int gives = 0, fetches = 0;
+        @Override public long fetchCount() throws Exception {
+            fetches++;
+            if (!online) throw new java.io.IOException("offline");
+            return count;
+        }
+        @Override public long giveHeart() throws Exception {
+            gives++;
+            if (!online) throw new java.io.IOException("offline");
+            return ++count;
+        }
+    }
+    static final FakeHeart FAKE_HEART = new FakeHeart();
+
     static List<Books.Book> seed(Context ctx) throws Exception {
+        FAKE_HEART.count = 20; FAKE_HEART.online = true;
+        FAKE_HEART.gives = 0; FAKE_HEART.fetches = 0;
+        MainActivity.heartApi = FAKE_HEART;
         ctx.getSharedPreferences("pathokbondhu", Context.MODE_PRIVATE).edit()
                 .putBoolean("nocopy_migration_done", true)
+                // heart popup already settled for this version in
+                // non-heart tests; heart test sets its own state
+                .putInt("heart_last_seen_version", Version.CODE)
                 .remove("paged_scroll_mode").commit(); // default page mode
         long now = System.currentTimeMillis();
         List<Books.Book> list = new ArrayList<>();
@@ -1576,5 +1600,205 @@ public class RenderTest {
                 findText(a5.getWindow().getDecorView(), ", প্রিয়া"));
         c5.pause().stop().destroy();
         System.out.println("NAME PROMPT ONCE + UPGRADE + SETTINGS OK");
+    }
+
+    static void waitHeart(MainActivity a) throws Exception {
+        for (int i = 0; i < 50; i++) {
+            Thread.sleep(50);
+            ShadowLooper.idleMainLooper();
+            if (!a.heartBusy) break;
+        }
+        ShadowLooper.idleMainLooper();
+    }
+
+    @Test public void heartPopupSettingsOfflineAndOnce() throws Exception {
+        Context ctx = RuntimeEnvironment.getApplication();
+        // pure logic
+        assertEquals(20, Heart.parseUpCount(
+                "{\"data\":{\"up_count\":20,\"down_count\":0}}"));
+        assertEquals(-1, Heart.parseUpCount("{}"));
+        assertFalse(Heart.shouldPopup(0, 16, false, false, 0)); // fresh
+        assertTrue(Heart.shouldPopup(0, 16, true, false, 0));   // upgrade
+        assertTrue(Heart.shouldPopup(15, 16, true, false, 15));
+        assertFalse(Heart.shouldPopup(16, 16, true, false, 16)); // পরে
+        assertFalse(Heart.shouldPopup(15, 16, true, true, 0));   // hearted
+        assertEquals(21, Heart.displayCount(20, true));
+        assertEquals(21, Heart.cacheAfterGive(20, 20)); // lagging reply
+        assertEquals(25, Heart.cacheAfterFetch(25, 20)); // never backwards
+
+        // ---- fresh install: name prompt only, no heart popup
+        wipeToFresh(ctx);
+        FAKE_HEART.count = 20; FAKE_HEART.online = true;
+        FAKE_HEART.gives = 0; FAKE_HEART.fetches = 0;
+        MainActivity.heartApi = FAKE_HEART;
+        org.robolectric.android.controller.ActivityController<MainActivity> c1 =
+                Robolectric.buildActivity(MainActivity.class)
+                        .create().start().resume().visible();
+        advancePastPrompt();
+        android.app.AlertDialog nameDlg =
+                org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+        assertNotNull(nameDlg);
+        assertNull("no heart popup on fresh install",
+                findText(nameDlg.getWindow().getDecorView(), "হার্ট দিন"));
+        findText(nameDlg.getWindow().getDecorView(), "বাদ দাও").performClick();
+        ShadowLooper.idleMainLooper();
+        assertEquals(Version.CODE,
+                namePrefs(ctx).getInt("heart_last_seen_version", 0));
+        c1.pause().stop().destroy();
+
+        // ---- update: popup once with Krishna's exact text, পরে waits
+        wipeToFresh(ctx);
+        seed(ctx);
+        namePrefs(ctx).edit().putBoolean("lang_en", false).putInt("theme", 0)
+                .putBoolean("name_asked", true)
+                .putInt("heart_last_seen_version", Version.CODE - 1)
+                .putInt("heart_popup_shown_version", Version.CODE - 1)
+                .remove("heart_given").remove("heart_pending")
+                .putLong("heart_count_cache", 20).commit();
+        org.robolectric.android.controller.ActivityController<MainActivity> c2 =
+                Robolectric.buildActivity(MainActivity.class)
+                        .create().start().resume().visible();
+        advancePastPrompt();
+        android.app.AlertDialog pop =
+                org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+        assertNotNull("heart popup missing", pop);
+        assertTrue(pop.isShowing());
+        View popDecor = pop.getWindow().getDecorView();
+        assertNotNull(findText(popDecor,
+                "পাঠকবন্ধু অ্যাপটি ভালো লাগলে একটি হার্ট দিন"));
+        assertNotNull(findText(popDecor,
+                "আপনার ছোট্ট অনুপ্রেরণা অ্যাপটি আরো উন্নত করতে সাহায্য করবে আমাদের"));
+        renderView(popDecor,
+                "/home/hatch/workspace/book-app/test-render-heart-popup-bn.png");
+        findText(popDecor, "পরে").performClick();
+        ShadowLooper.idleMainLooper();
+        assertFalse(pop.isShowing());
+        assertEquals(0, FAKE_HEART.gives);
+        c2.pause().stop().destroy();
+        // same version again: no popup
+        org.robolectric.android.controller.ActivityController<MainActivity> c3 =
+                Robolectric.buildActivity(MainActivity.class)
+                        .create().start().resume().visible();
+        advancePastPrompt();
+        android.app.AlertDialog pop3 =
+                org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+        assertTrue("পরে means not this version",
+                pop3 == null || !pop3.isShowing());
+        c3.pause().stop().destroy();
+        // next version (simulated): popup again, heart gives once
+        namePrefs(ctx).edit()
+                .putInt("heart_last_seen_version", Version.CODE - 1)
+                .putInt("heart_popup_shown_version", Version.CODE - 1)
+                .commit();
+        org.robolectric.android.controller.ActivityController<MainActivity> c4 =
+                Robolectric.buildActivity(MainActivity.class)
+                        .create().start().resume().visible();
+        MainActivity a4 = c4.get();
+        advancePastPrompt();
+        android.app.AlertDialog pop4 =
+                org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+        assertNotNull(pop4);
+        assertTrue("popup returns next version", pop4.isShowing());
+        findText(pop4.getWindow().getDecorView(), "হার্ট দাও").performClick();
+        waitHeart(a4);
+        assertFalse(pop4.isShowing());
+        assertEquals(1, FAKE_HEART.gives);
+        assertEquals(21, FAKE_HEART.count);
+        assertTrue(namePrefs(ctx).getBoolean("heart_given", false));
+        assertFalse(namePrefs(ctx).getBoolean("heart_pending", true));
+        assertEquals(21, namePrefs(ctx).getLong("heart_count_cache", -1));
+
+        // ---- settings card: shared count BN numerals, given state
+        a4.show(MainActivity.SCREEN_SETTINGS);
+        for (int i = 0; i < 50 && FAKE_HEART.fetches == 0; i++) {
+            Thread.sleep(50); ShadowLooper.idleMainLooper();
+        }
+        ShadowLooper.idleMainLooper();
+        View setDecor = a4.getWindow().getDecorView();
+        assertNotNull(findText(setDecor, "পাঠকবন্ধুকে ভালোবাসা"));
+        assertNotNull("BN count", findText(setDecor, "২১ জন হার্ট দিয়েছে"));
+        assertNotNull(findText(setDecor, "হার্ট দিয়েছো"));
+        assertFalse("given button disabled", a4.heartButtonView.isEnabled());
+        // scroll the heart card into view for the screenshot
+        android.widget.ScrollView sv = (android.widget.ScrollView)
+                findByClass(setDecor, android.widget.ScrollView.class);
+        int top = 0;
+        View v = a4.heartButtonView;
+        while (v != null && v.getParent() != sv) {
+            top += v.getTop();
+            v = (View) v.getParent();
+        }
+        if (v != null) top += v.getTop();
+        sv.scrollTo(0, Math.max(0, top - 900));
+        render(a4, "/home/hatch/workspace/book-app/test-render-heart-settings-bn.png");
+        // EN wording
+        namePrefs(ctx).edit().putBoolean("lang_en", true).commit();
+        a4.show(MainActivity.SCREEN_SETTINGS);
+        ShadowLooper.idleMainLooper();
+        assertNotNull(findText(a4.getWindow().getDecorView(),
+                "21 people gave a heart"));
+        assertNotNull(findText(a4.getWindow().getDecorView(),
+                "You gave a heart"));
+        c4.pause().stop().destroy();
+        // hearted: no popup on later versions either
+        namePrefs(ctx).edit().putBoolean("lang_en", false)
+                .putInt("heart_last_seen_version", Version.CODE - 1)
+                .putInt("heart_popup_shown_version", Version.CODE - 1)
+                .commit();
+        org.robolectric.android.controller.ActivityController<MainActivity> c5 =
+                Robolectric.buildActivity(MainActivity.class)
+                        .create().start().resume().visible();
+        advancePastPrompt();
+        android.app.AlertDialog pop5 =
+                org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+        assertTrue("hearted never asked again",
+                pop5 == null || !pop5.isShowing());
+        c5.pause().stop().destroy();
+
+        // ---- offline: pending, double-tap once, retry next open
+        wipeToFresh(ctx);
+        seed(ctx);
+        FAKE_HEART.count = 20; FAKE_HEART.online = false;
+        FAKE_HEART.gives = 0; FAKE_HEART.fetches = 0;
+        namePrefs(ctx).edit().putBoolean("lang_en", false).putInt("theme", 0)
+                .putBoolean("name_asked", true)
+                .remove("heart_given").remove("heart_pending")
+                .putLong("heart_count_cache", 20).commit();
+        org.robolectric.android.controller.ActivityController<MainActivity> c6 =
+                Robolectric.buildActivity(MainActivity.class)
+                        .create().start().resume().visible();
+        MainActivity a6 = c6.get();
+        ShadowLooper.idleMainLooper();
+        a6.show(MainActivity.SCREEN_SETTINGS);
+        ShadowLooper.idleMainLooper();
+        assertNotNull("cached count offline",
+                findText(a6.getWindow().getDecorView(), "২০ জন হার্ট দিয়েছে"));
+        a6.heartButtonView.performClick();
+        a6.heartButtonView.performClick(); // double-tap
+        a6.giveHeart();                    // and a direct second call
+        waitHeart(a6);
+        assertEquals("one send attempt", 1, FAKE_HEART.gives);
+        assertTrue(namePrefs(ctx).getBoolean("heart_given", false));
+        assertTrue("pending while offline",
+                namePrefs(ctx).getBoolean("heart_pending", false));
+        assertNotNull("optimistic count",
+                findText(a6.getWindow().getDecorView(), "২১ জন হার্ট দিয়েছে"));
+        c6.pause().stop().destroy();
+        FAKE_HEART.online = true;
+        org.robolectric.android.controller.ActivityController<MainActivity> c7 =
+                Robolectric.buildActivity(MainActivity.class)
+                        .create().start().resume().visible();
+        MainActivity a7 = c7.get();
+        waitHeart(a7);
+        assertEquals("retried on next open", 2, FAKE_HEART.gives);
+        assertEquals(21, FAKE_HEART.count);
+        assertFalse(namePrefs(ctx).getBoolean("heart_pending", true));
+        assertEquals(21, namePrefs(ctx).getLong("heart_count_cache", -1));
+        a7.show(MainActivity.SCREEN_SETTINGS);
+        ShadowLooper.idleMainLooper();
+        assertNotNull(findText(a7.getWindow().getDecorView(),
+                "২১ জন হার্ট দিয়েছে"));
+        c7.pause().stop().destroy();
+        System.out.println("HEART POPUP + SETTINGS + OFFLINE PENDING OK");
     }
 }

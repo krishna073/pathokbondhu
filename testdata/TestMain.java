@@ -10,6 +10,7 @@ import com.krishna.pathokbondhu.Swipe;
 import com.krishna.pathokbondhu.UpdateCheck;
 import com.krishna.pathokbondhu.GreetingName;
 import com.krishna.pathokbondhu.NightMode;
+import com.krishna.pathokbondhu.Heart;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -767,6 +768,26 @@ public class TestMain {
                         NightMode.CHROME_BG) > 7.0
                         && ((NightMode.CHROME_BG >> 16) & 0xFF)
                                 - (NightMode.CHROME_BG & 0xFF) <= 16, "");
+
+        // v1.15 heart: parse, popup decision, count cache rules
+        check("heart parse up_count",
+                Heart.parseUpCount("{\"data\":{\"up_count\":20}}") == 20, "");
+        check("heart parse missing", Heart.parseUpCount("{}") == -1, "");
+        check("heart popup fresh never",
+                !Heart.shouldPopup(0, 16, false, false, 0), "");
+        check("heart popup upgrade once",
+                Heart.shouldPopup(0, 16, true, false, 0)
+                        && !Heart.shouldPopup(16, 16, true, false, 16), "");
+        check("heart popup later version",
+                Heart.shouldPopup(15, 16, true, false, 15), "");
+        check("heart popup hearted never",
+                !Heart.shouldPopup(15, 16, true, true, 0), "");
+        check("heart display optimistic pending",
+                Heart.displayCount(20, true) == 21
+                        && Heart.displayCount(-1, false) == -1, "");
+        check("heart cache never backwards",
+                Heart.cacheAfterGive(20, 20) == 21
+                        && Heart.cacheAfterFetch(25, 20) == 25, "");
 
         System.out.println("RESULT pass=" + pass + " fail=" + fail);
         if (fail > 0) System.exit(1);

@@ -51,7 +51,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * পাঠকবন্ধু / PathokBondhu v1.14 — PDF/CBZ স্ক্রল মোড / scroll mode
+ * পাঠকবন্ধু / PathokBondhu v1.15 — হার্ট বাটন / heart button (one per
+ * phone, shared online count, settings card + once-per-update popup),
+ * PDF/CBZ স্ক্রল মোড / scroll mode
  * (pages stacked, scroll up to read, auto-scroll, only nearby
  * pages rendered) beside পাতা মোড / page mode with অটো পাতা বদল /
  * auto page-turn (timed, touch stops, small countdown number
@@ -86,6 +88,12 @@ public class MainActivity extends Activity {
     };
 
     private SharedPreferences prefs;
+    // v1.15 heart: network seam (tests swap in a fake), in-flight guard
+    // so a double-tap can never double-count, settings card views.
+    static Heart.Api heartApi = Heart.REAL;
+    boolean heartBusy = false;
+    TextView heartCountView;
+    TextView heartButtonView;
     private List<Books.Book> books = new ArrayList<>();
     private int screen = SCREEN_HOME;
     private int prevScreen = SCREEN_HOME;
@@ -195,12 +203,19 @@ public class MainActivity extends Activity {
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         prefs = getSharedPreferences("pathokbondhu", MODE_PRIVATE);
+        boolean existing = existingInstall();
+        // v1.15 heart popup: once on the first home open of a new
+        // version (never on fresh install, never after hearting).
+        boolean heartPopup = Heart.shouldPopup(
+                prefs.getInt("heart_last_seen_version", 0), Version.CODE,
+                existing, prefs.getBoolean("heart_given", false),
+                prefs.getInt("heart_popup_shown_version", 0));
         // v1.7 greeting name: fresh install asks once, upgrade never asks
         // and keeps Krishna / কৃষ্ণ (see GreetingName).
         GreetingName.Decision nameDecision = GreetingName.decide(
                 prefs.getBoolean("name_asked", false),
                 prefs.getBoolean("name_legacy", false),
-                existingInstall());
+                existing);
         if (!nameDecision.prompt
                 && !prefs.getBoolean("name_asked", false)) {
             // upgrade seed: mark answered so the prompt can never appear
@@ -217,6 +232,8 @@ public class MainActivity extends Activity {
         // v1.1: covers for books added before this update, generated in background
         Covers.ensureAll(this, books, null);
         show(SCREEN_HOME);
+        boolean otherDialog = nameDecision.prompt
+                || (firstMig && (mig.switched > 0 || mig.kept > 0));
         if (nameDecision.prompt) {
             // শুধু প্রথমবার: answered once, never asked again
             ui.postDelayed(this::showNamePrompt, 500);
@@ -227,6 +244,18 @@ public class MainActivity extends Activity {
                     "আরো " + Books.fmtSize(mig.freedBytes, false) + " জায়গা ফেরত পেয়েছো।",
                     "Freed another " + Books.fmtSize(mig.freedBytes, true) + ".")), 600);
         }
+        if (heartPopup && !otherDialog) {
+            ui.postDelayed(this::showHeartPopup, 900);
+        } else if (!heartPopup) {
+            // fresh install / same version / already hearted: remember
+            // this version so only a later update can ask again
+            prefs.edit().putInt("heart_last_seen_version", Version.CODE)
+                    .apply();
+        }
+        // else: another dialog owns this open; leave last-seen old so
+        // the heart popup still gets its one chance next open.
+        // Offline heart from before: keep trying until confirmed.
+        if (prefs.getBoolean("heart_pending", false)) sendHeart();
         checkUpdate(false);
         // auto-scan on open (only if permission already granted; never nag)
         if (prefs.getBoolean("autoscan", true) && hasScanPerm()) {
@@ -2095,6 +2124,9 @@ public class MainActivity extends Activity {
         langCard.addView(seg);
         content.addView(langCard);
 
+        content.addView(heartCard());
+        fetchHeartCount();
+
         LinearLayout scanSet = card();
         scanSet.addView(sectionHead(t("অটো স্ক্যান", "Auto scan"), null));
         scanSet.addView(spacer(8));
@@ -2175,6 +2207,179 @@ public class MainActivity extends Activity {
         about.addView(tv(t("নিজের বই আর ফ্রি অনলাইন বই পড়ার অ্যাপ।",
                 "Read your own books and free online books."), 14, p.mut, false));
         content.addView(about);
+    }
+
+    // ---------- v1.15 heart ----------
+    private boolean heartGiven() {
+        return prefs.getBoolean("heart_given", false);
+    }
+
+    private boolean heartPending() {
+        return prefs.getBoolean("heart_pending", false);
+    }
+
+    private long heartCached() {
+        return prefs.getLong("heart_count_cache", -1);
+    }
+
+    private String heartCountText() {
+        long n = Heart.displayCount(heartCached(), heartPending());
+        if (n < 0) return t("ভালো লাগলে একটি হার্ট দিন",
+                "Give a heart if you like it");
+        if (en()) return n + (n == 1 ? " person gave a heart"
+                : " people gave a heart");
+        return num(n) + " জন হার্ট দিয়েছে";
+    }
+
+    /** Settings heart card (Krishna's approved demo): heart, title,
+     *  shared count, full-width give button / given state. */
+    private LinearLayout heartCard() {
+        Pal p = pal();
+        LinearLayout c = card();
+        int tint = theme() == 0 ? 0xFF2D1C24
+                : theme() == 1 ? 0xFFFFF1F2 : 0xFFFFF3E0;
+        c.setBackground(rounded(tint, Heart.HEART_RED, 20));
+        LinearLayout head = row();
+        TextView heart = tv("❤", 30, Heart.HEART_RED, false);
+        heart.setGravity(Gravity.CENTER);
+        head.addView(heart, lp(dp(52), dp(52)));
+        LinearLayout texts = column();
+        texts.addView(tv(t("পাঠকবন্ধুকে ভালোবাসা", "Love PathokBondhu"),
+                17, p.ink, true));
+        heartCountView = tv(heartCountText(), 14, p.mut, false);
+        texts.addView(heartCountView);
+        head.addView(texts, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT));
+        ((LinearLayout.LayoutParams) texts.getLayoutParams()).weight = 1;
+        c.addView(head);
+        c.addView(spacer(12));
+        heartButtonView = tv("", 16, 0xFFFFFFFF, true);
+        heartButtonView.setGravity(Gravity.CENTER);
+        heartButtonView.setPadding(dp(16), dp(13), dp(16), dp(13));
+        heartButtonView.setOnClickListener(v -> giveHeart());
+        c.addView(heartButtonView, lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        refreshHeartUi();
+        return c;
+    }
+
+    private void refreshHeartUi() {
+        if (heartCountView != null) heartCountView.setText(heartCountText());
+        if (heartButtonView == null) return;
+        boolean given = heartGiven();
+        heartButtonView.setText(given
+                ? t("হার্ট দিয়েছো ❤️", "You gave a heart ❤️")
+                : t("হার্ট দাও", "Give a heart"));
+        heartButtonView.setBackground(rounded(
+                given ? pal().chip : Heart.HEART_RED,
+                given ? pal().line : 0, 999));
+        heartButtonView.setTextColor(given ? pal().mut : 0xFFFFFFFF);
+        heartButtonView.setEnabled(!given);
+    }
+
+    /** One heart per phone, permanent. Offline: pending, retried on
+     *  next app open / settings until the server confirms. */
+    void giveHeart() {
+        if (heartGiven() || heartBusy) return;
+        prefs.edit().putBoolean("heart_given", true)
+                .putBoolean("heart_pending", true).apply();
+        refreshHeartUi();
+        sendHeart();
+    }
+
+    private void sendHeart() {
+        if (heartBusy || !heartPending()) return;
+        heartBusy = true;
+        new Thread(() -> {
+            long server = -2;
+            try { server = heartApi.giveHeart(); }
+            catch (Exception ignored) { /* stays pending, retried later */ }
+            final long result = server;
+            ui.post(() -> {
+                heartBusy = false;
+                if (result >= -1) { // server confirmed (count may be -1)
+                    prefs.edit().putBoolean("heart_pending", false)
+                            .putLong("heart_count_cache",
+                                    Heart.cacheAfterGive(heartCached(), result))
+                            .apply();
+                }
+                refreshHeartUi();
+            });
+        }).start();
+    }
+
+    /** Refresh the shared count when Settings opens. Cached count
+     *  shows instantly; offline just keeps the cache. Never blocks. */
+    private void fetchHeartCount() {
+        if (heartPending()) { sendHeart(); return; }
+        new Thread(() -> {
+            long fetched;
+            try { fetched = heartApi.fetchCount(); }
+            catch (Exception e) { return; }
+            if (fetched < 0) return;
+            ui.post(() -> {
+                prefs.edit().putLong("heart_count_cache",
+                        Heart.cacheAfterFetch(heartCached(), fetched)).apply();
+                refreshHeartUi();
+            });
+        }).start();
+    }
+
+    /** Once-per-update popup with Krishna's exact words. পরে waits
+     *  for the next version; a heart means never again. */
+    void showHeartPopup() {
+        if (isFinishing() || heartGiven()) return;
+        prefs.edit().putInt("heart_popup_shown_version", Version.CODE)
+                .putInt("heart_last_seen_version", Version.CODE).apply();
+        Pal p = pal();
+        LinearLayout box = column();
+        box.setBackground(rounded(p.card, Heart.HEART_RED, 20));
+        box.setPadding(dp(22), dp(20), dp(22), dp(18));
+        TextView heart = tv("❤", 44, Heart.HEART_RED, false);
+        heart.setGravity(Gravity.CENTER);
+        box.addView(heart);
+        box.addView(spacer(10));
+        TextView title = tv(t("পাঠকবন্ধু অ্যাপটি ভালো লাগলে একটি হার্ট দিন",
+                "If you like the PathokBondhu app, give it a heart"),
+                19, p.ink, true);
+        title.setGravity(Gravity.CENTER);
+        box.addView(title);
+        box.addView(spacer(8));
+        TextView sub = tv(t(
+                "আপনার ছোট্ট অনুপ্রেরণা অ্যাপটি আরো উন্নত করতে সাহায্য করবে আমাদের 🥰",
+                "Your little encouragement will help us make the app even better 🥰"),
+                15, p.mut, false);
+        sub.setGravity(Gravity.CENTER);
+        box.addView(sub);
+        box.addView(spacer(18));
+        LinearLayout btns = row();
+        AlertDialog[] holder = new AlertDialog[1];
+        TextView later = pillButton(t("পরে", "Later"), false, v -> {
+            if (holder[0] != null) holder[0].dismiss();
+        });
+        View gap = new View(this);
+        TextView give = tv(t("হার্ট দাও", "Give a heart"), 16, 0xFFFFFFFF, true);
+        give.setGravity(Gravity.CENTER);
+        give.setPadding(dp(16), dp(11), dp(16), dp(11));
+        give.setBackground(rounded(Heart.HEART_RED, 0, 14));
+        give.setOnClickListener(v -> {
+            giveHeart();
+            if (holder[0] != null) holder[0].dismiss();
+            toast(t("ধন্যবাদ ❤️", "Thank you ❤️"));
+        });
+        btns.addView(give, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT));
+        ((LinearLayout.LayoutParams) give.getLayoutParams()).weight = 1;
+        btns.addView(gap, lp(dp(12), 1));
+        btns.addView(later);
+        box.addView(btns);
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setView(box)
+                .setCancelable(true)
+                .create();
+        holder[0] = dlg;
+        dlg.show();
+        if (dlg.getWindow() != null)
+            dlg.getWindow().setBackgroundDrawable(
+                    new android.graphics.drawable.ColorDrawable(0));
     }
 
     // ---------- reader ----------
